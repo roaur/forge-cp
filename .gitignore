@@ -1,0 +1,8 @@
+*.elc
+*-autoloads.el
+*~
+.#*
+\#*\#
+__pycache__/
+*.pyc
+.DS_Store

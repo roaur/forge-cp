@@ -79,9 +79,11 @@ Custom commands can also be typed directly at the prompt."
   :type 'integer
   :group 'forge-cp)
 
-(defcustom forge-cp-antigravity-state-dir "/mnt/c/Users/roman/.cache/forge-cp/agy"
+(defcustom forge-cp-antigravity-state-dir "~/.cache/forge-cp/agy"
   "Directory holding per-conversation JSON files written by Antigravity hooks.
-Set to nil to disable Antigravity Desktop status badges."
+Set to nil to disable Antigravity Desktop status badges.
+On WSL with Windows Antigravity Desktop, point this at
+`/mnt/c/Users/<you>/.cache/forge-cp/agy'."
   :type '(choice (const :tag "Disabled" nil)
                  (directory :tag "State directory"))
   :group 'forge-cp)
@@ -96,13 +98,17 @@ Set to nil to disable Antigravity Desktop status badges."
   :type 'integer
   :group 'forge-cp)
 
-(defcustom forge-cp-antigravity-queue-dir "/mnt/c/Users/roman/.cache/forge-cp/agy-queue"
-  "Spool directory watched by the `forge-cp-bridge' Antigravity sidecar."
+(defcustom forge-cp-antigravity-queue-dir "~/.cache/forge-cp/agy-queue"
+  "Spool directory watched by the `forge-cp-bridge' Antigravity sidecar.
+On WSL with Windows Antigravity Desktop, point this at
+`/mnt/c/Users/<you>/.cache/forge-cp/agy-queue'."
   :type 'directory
   :group 'forge-cp)
 
-(defcustom forge-cp-antigravity-projects-dir "/mnt/c/Users/roman/.gemini/config/projects"
-  "Directory containing Antigravity Desktop project JSON definitions."
+(defcustom forge-cp-antigravity-projects-dir "~/.gemini/config/projects"
+  "Directory containing Antigravity Desktop project JSON definitions.
+On WSL with Windows Antigravity Desktop, point this at
+`/mnt/c/Users/<you>/.gemini/config/projects'."
   :type 'directory
   :group 'forge-cp)
 

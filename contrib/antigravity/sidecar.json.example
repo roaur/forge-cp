@@ -1,0 +1,9 @@
+{
+  "display_name": "Forge-CP Antigravity Bridge",
+  "description": "Watches ~/.cache/forge-cp/agy-queue for dispatch requests from Emacs forge-cp and starts Antigravity Desktop conversations.",
+  "command": "python",
+  "args": [
+    "C:/Users/<YOUR_USER>/.gemini/config/sidecars/forge-cp-bridge/bridge.py"
+  ],
+  "restart_policy": "always"
+}

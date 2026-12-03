@@ -1,0 +1,19 @@
+{
+  "forge-cp-status": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python scripts/forge-cp-agy-hook.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/forge-cp-agy-hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

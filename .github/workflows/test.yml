@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: purcell/setup-emacs@master
+        with:
+          version: "30.1"
+
+      - name: Install Emacs package dependencies
+        run: |
+          emacs -Q --batch --eval '
+            (require (quote package))
+            (add-to-list (quote package-archives) (cons "melpa" "https://melpa.org/packages/") t)
+            (setq package-user-dir (expand-file-name ".ci-elpa"))
+            (package-initialize)
+            (package-refresh-contents)
+            (dolist (pkg (quote (magit-section transient)))
+              (unless (package-installed-p pkg)
+                (package-install pkg)))
+          '
+
+      - name: Byte-compile
+        run: |
+          emacs -Q --batch \
+            --eval '(setq package-user-dir (expand-file-name ".ci-elpa"))' \
+            -f package-initialize \
+            -L . \
+            -f batch-byte-compile \
+              forge-cp-core.el forge-cp-git.el forge-cp-github.el \
+              forge-cp-inspect.el forge-cp-ui.el forge-cp-agy.el forge-cp.el
+
+      - name: Run ERT tests
+        run: |
+          emacs -Q --batch \
+            --eval '(setq package-user-dir (expand-file-name ".ci-elpa"))' \
+            -f package-initialize \
+            -L . -L test \
+            -l test/forge-cp-test.el \
+            -f ert-run-tests-batch-and-exit
