@@ -17,7 +17,7 @@ jobs:
 
       - name: Install Emacs package dependencies
         run: |
-          emacs -Q --batch --eval '
+          emacs -Q --batch --eval '(progn
             (require (quote package))
             (add-to-list (quote package-archives) (cons "melpa" "https://melpa.org/packages/") t)
             (setq package-user-dir (expand-file-name ".ci-elpa"))
@@ -25,8 +25,7 @@ jobs:
             (package-refresh-contents)
             (dolist (pkg (quote (magit-section transient)))
               (unless (package-installed-p pkg)
-                (package-install pkg)))
-          '
+                (package-install pkg))))'
 
       - name: Byte-compile
         run: |
