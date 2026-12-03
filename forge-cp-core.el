@@ -320,7 +320,8 @@ Matches Refs/Closes/Fixes/Resolves followed by optional owner/repo and #N."
 
 (defun forge-cp-extract-branch-ticket-id (branch repo-full-name active-tickets)
   "Infer ticket ID \"owner/repo#N\" from BRANCH and REPO-FULL-NAME.
-Uses ACTIVE-TICKETS for disambiguation.
+Uses ACTIVE-TICKETS for cross-repo owner lookup (Pattern 1) or fallback
+disambiguation when REPO-FULL-NAME is nil (Pattern 2).
 Pattern 1 (cross-repo): `^<repo-short>-<N>/' where prefix is not `gh'/`issue'.
 Pattern 2 (same-repo):  `^(gh|issue)-<N>/'."
   (when (and (stringp branch) (not (string-empty-p branch)))
@@ -331,25 +332,20 @@ Pattern 2 (same-repo):  `^(gh|issue)-<N>/'."
         (let* ((num (string-to-number (match-string 1 branch)))
                (same-repo-id (when (and repo-full-name
                                         (not (string-empty-p repo-full-name)))
-                               (format "%s#%d" repo-full-name num)))
-               (matching (cl-remove-if-not
-                          (lambda (tkt)
-                            (eql (forge-cp-ticket-number tkt) num))
-                          active-tickets)))
+                               (format "%s#%d" repo-full-name num))))
           (cond
            ((and forge-cp-tracker-repo
                  (not (string-empty-p forge-cp-tracker-repo)))
             (format "%s#%d" forge-cp-tracker-repo num))
-           ((and same-repo-id
-                 (or (cl-some (lambda (tkt)
-                                (equal (forge-cp-ticket-id tkt) same-repo-id))
-                              active-tickets)
-                     (null matching)))
+           (same-repo-id
             same-repo-id)
-           ((= (length matching) 1)
-            (forge-cp-ticket-id (car matching)))
-           (same-repo-id same-repo-id)
-           (t nil))))
+           (t
+            (let ((matching (cl-remove-if-not
+                             (lambda (tkt)
+                               (eql (forge-cp-ticket-number tkt) num))
+                             active-tickets)))
+              (when (= (length matching) 1)
+                (forge-cp-ticket-id (car matching))))))))
        ;; Pattern 1: <prefix>-<N>/... where prefix is not gh/issue
        ((string-match "\\`\\([A-Za-z0-9_.-]+\\)-\\([0-9]+\\)/" branch)
         (let* ((prefix (match-string 1 branch))

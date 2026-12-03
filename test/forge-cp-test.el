@@ -57,12 +57,15 @@
                                      :repo "otherorg/api" :number 7
                                      :title "Rate limit" :board-status "In Progress"))
          (active (list t1 t2)))
-    ;; Same-repo gh-N/
+    ;; Same-repo gh-N/ and issue-N/
     (let ((forge-cp-tracker-repo nil))
       (should (equal (forge-cp-extract-branch-ticket-id "gh-12/power-curve" "roaur/web" active)
                      "roaur/web#12"))
-      ;; Disambiguates unique active ticket number across repos
+      ;; Same-repo prefix stays scoped to repo-full-name even if another repo has the same issue number
       (should (equal (forge-cp-extract-branch-ticket-id "issue-7/client-retry" "roaur/web" active)
+                     "roaur/web#7"))
+      ;; Without repo-full-name, disambiguates unique active ticket number
+      (should (equal (forge-cp-extract-branch-ticket-id "issue-7/client-retry" nil active)
                      "otherorg/api#7"))
       ;; Cross-repo explicit prefix matches active ticket repo owner
       (should (equal (forge-cp-extract-branch-ticket-id "api-7/endpoint" "roaur/web" active)
@@ -77,6 +80,41 @@
     (let ((forge-cp-tracker-repo "roaur/tracker"))
       (should (equal (forge-cp-extract-branch-ticket-id "gh-55/sync" "roaur/web" active)
                      "roaur/tracker#55")))))
+
+(ert-deftest forge-cp-test-build-tickets-same-number-across-repos ()
+  "A `gh-1/' branch in repo B must not attach to repo A's #1 board ticket."
+  (let* ((t-ha (forge-cp-ticket-create :id "roaur/ha-collector#1"
+                                       :short-id "ha-collector#1"
+                                       :repo "roaur/ha-collector"
+                                       :number 1
+                                       :title "Collector default"
+                                       :board-status "Backlog"))
+         (wt-ha (forge-cp-worktree-create :repo "roaur/ha-collector"
+                                          :repo-root "/tmp/ha-collector"
+                                          :branch "gh-1/fix-default"
+                                          :path "/tmp/wt/ha-1"))
+         (wt-ws (forge-cp-worktree-create :repo "roaur/wordstream"
+                                          :repo-root "/tmp/wordstream"
+                                          :branch "gh-1/podman"
+                                          :path "/tmp/wt/ws-1"))
+         (wt-infra-ws (forge-cp-worktree-create :repo "roaur/homelab-infra"
+                                                :repo-root "/tmp/homelab-infra"
+                                                :branch "wordstream-1/podman"
+                                                :path "/tmp/wt/infra-ws-1"))
+         (forge-cp-tracker-repo nil)
+         ;; Deliberately scan wordstream's gh-1 BEFORE homelab-infra's wordstream-1.
+         (tickets (forge-cp-build-tickets
+                   (list t-ha) nil (list wt-ha wt-ws wt-infra-ws) nil))
+         (ha-tkt (cl-find "roaur/ha-collector#1" tickets
+                          :key #'forge-cp-ticket-id :test #'equal))
+         (ws-tkt (cl-find "roaur/wordstream#1" tickets
+                          :key #'forge-cp-ticket-id :test #'equal)))
+    (should ha-tkt)
+    (should ws-tkt)
+    (should (equal (mapcar #'forge-cp-cr-repo (forge-cp-ticket-crs ha-tkt))
+                   '("roaur/ha-collector")))
+    (should (equal (mapcar #'forge-cp-cr-repo (forge-cp-ticket-crs ws-tkt))
+                   '("roaur/homelab-infra" "roaur/wordstream")))))
 
 (ert-deftest forge-cp-test-slug-and-branch-format ()
   (should (equal (forge-cp-worktree-slug "gh-12/power curve!") "gh-12-power-curve"))
