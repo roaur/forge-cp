@@ -54,8 +54,11 @@ not re-queried on every background poll.")
         :issue-metadata nil
         :backfill-metadata nil
         :worktrees nil
+        :project-id nil
         :project-title nil
         :project-url nil
+        :status-field-id nil
+        :status-options nil
         :notice nil
         :error nil
         :last-sync nil)
@@ -115,8 +118,11 @@ Skips IDs already recorded in `forge-cp--backfill-attempted'."
                          (plist-get forge-cp--cache :worktrees)
                          forge-cp-ui--include-todo
                          extra-meta))
-               (meta (list :project-title (plist-get forge-cp--cache :project-title)
+               (meta (list :project-id (plist-get forge-cp--cache :project-id)
+                           :project-title (plist-get forge-cp--cache :project-title)
                            :project-url (plist-get forge-cp--cache :project-url)
+                           :status-field-id (plist-get forge-cp--cache :status-field-id)
+                           :status-options (plist-get forge-cp--cache :status-options)
                            :last-sync (plist-get forge-cp--cache :last-sync)
                            :syncing syncing-p
                            :notice (plist-get forge-cp--cache :notice)
@@ -135,6 +141,90 @@ Skips IDs already recorded in `forge-cp--backfill-attempted'."
           (plist-put forge-cp--cache :worktrees (cons wt existing))))
   (forge-cp--build-and-render forge-cp--refresh-in-flight))
 
+(defun forge-cp--project-meta ()
+  "Return cached Project v2 metadata plist for mutations."
+  (list :project-id (plist-get forge-cp--cache :project-id)
+        :project-title (plist-get forge-cp--cache :project-title)
+        :project-url (plist-get forge-cp--cache :project-url)
+        :status-field-id (plist-get forge-cp--cache :status-field-id)
+        :status-options (plist-get forge-cp--cache :status-options)))
+
+(defun forge-cp--set-notice (notice)
+  "Set non-fatal header NOTICE in cache and re-render `*forge-control-plane*'."
+  (setq forge-cp--cache (plist-put forge-cp--cache :notice notice))
+  (forge-cp--build-and-render forge-cp--refresh-in-flight))
+
+(defun forge-cp--apply-ticket-patch (tkt patch)
+  "Return a copy of `forge-cp-ticket' TKT updated with PATCH plist."
+  (let ((copy (copy-forge-cp-ticket tkt)))
+    (when (plist-member patch :board-status)
+      (setf (forge-cp-ticket-board-status copy) (plist-get patch :board-status)))
+    (when (plist-member patch :project-item-id)
+      (setf (forge-cp-ticket-project-item-id copy) (plist-get patch :project-item-id)))
+    (when (plist-member patch :node-id)
+      (setf (forge-cp-ticket-node-id copy) (plist-get patch :node-id)))
+    (when (plist-member patch :title)
+      (setf (forge-cp-ticket-title copy) (plist-get patch :title)))
+    (when (plist-member patch :body)
+      (let* ((new-body (plist-get patch :body))
+             (chk (forge-cp-parse-markdown-checklist new-body)))
+        (setf (forge-cp-ticket-body copy) new-body
+              (forge-cp-ticket-checklist-done copy) (car chk)
+              (forge-cp-ticket-checklist-total copy) (cdr chk))))
+    (when (plist-member patch :labels)
+      (setf (forge-cp-ticket-labels copy) (plist-get patch :labels)))
+    (when (plist-member patch :state)
+      (setf (forge-cp-ticket-state copy) (plist-get patch :state)))
+    (when (plist-member patch :checklist-done)
+      (setf (forge-cp-ticket-checklist-done copy) (plist-get patch :checklist-done)))
+    (when (plist-member patch :checklist-total)
+      (setf (forge-cp-ticket-checklist-total copy) (plist-get patch :checklist-total)))
+    copy))
+
+(defun forge-cp--optimistically-update-ticket (ticket-id patch &optional ticket-fallback)
+  "Optimistically apply PATCH plist to TICKET-ID in cache and re-render UI.
+When TICKET-FALLBACK is provided and PATCH adds a `:project-item-id' for an
+off-board ticket not yet in `:board-tickets', inserts it into `:board-tickets'."
+  (when (and (stringp ticket-id) (not (string-empty-p ticket-id)))
+    (let ((found-on-board nil))
+      (dolist (key '(:board-tickets :issue-metadata :backfill-metadata))
+        (let ((updated
+               (mapcar (lambda (tkt)
+                         (if (equal (forge-cp-ticket-id tkt) ticket-id)
+                             (progn
+                               (when (eq key :board-tickets)
+                                 (setq found-on-board t))
+                               (forge-cp--apply-ticket-patch tkt patch))
+                           tkt))
+                       (plist-get forge-cp--cache key))))
+          (setq forge-cp--cache (plist-put forge-cp--cache key updated))))
+      (when (and (not found-on-board)
+                 ticket-fallback
+                 (plist-get patch :project-item-id))
+        (let ((patched (forge-cp--apply-ticket-patch ticket-fallback patch)))
+          (setq forge-cp--cache
+                (plist-put forge-cp--cache :board-tickets
+                           (cons patched (plist-get forge-cp--cache :board-tickets)))))))
+    (forge-cp--build-and-render forge-cp--refresh-in-flight)
+    (when-let* ((insp-buf (get-buffer forge-cp-inspect-buffer-name)))
+      (when (buffer-live-p insp-buf)
+        (with-current-buffer insp-buf
+          (let ((changed nil))
+            (when (and (eq forge-cp-inspect--target-kind 'ticket)
+                       forge-cp-inspect--target
+                       (equal (forge-cp-ticket-id forge-cp-inspect--target) ticket-id))
+              (setq forge-cp-inspect--target
+                    (forge-cp--apply-ticket-patch forge-cp-inspect--target patch)
+                    changed t))
+            (when (and (eq forge-cp-inspect--target-kind 'cr)
+                       forge-cp-inspect--parent-ticket
+                       (equal (forge-cp-ticket-id forge-cp-inspect--parent-ticket) ticket-id))
+              (setq forge-cp-inspect--parent-ticket
+                    (forge-cp--apply-ticket-patch forge-cp-inspect--parent-ticket patch)
+                    changed t))
+            (when changed
+              (forge-cp-inspect--render-buffer insp-buf))))))))
+
 ;;;; Async Refresh Orchestration
 
 (defun forge-cp--update-cache-from-sync (prev-cache gh-res git-wts sync-time)
@@ -149,8 +239,11 @@ still updating local `:worktrees' and surfacing `:error'."
               :issue-metadata (plist-get prev-cache :issue-metadata)
               :backfill-metadata (plist-get prev-cache :backfill-metadata)
               :worktrees git-wts
+              :project-id (plist-get prev-cache :project-id)
               :project-title (plist-get prev-cache :project-title)
               :project-url (plist-get prev-cache :project-url)
+              :status-field-id (plist-get prev-cache :status-field-id)
+              :status-options (plist-get prev-cache :status-options)
               :notice (or (plist-get gh-res :notice)
                           (plist-get prev-cache :notice))
               :error gh-err
@@ -160,8 +253,11 @@ still updating local `:worktrees' and surfacing `:error'."
             :issue-metadata (plist-get gh-res :issue-metadata)
             :backfill-metadata (plist-get prev-cache :backfill-metadata)
             :worktrees git-wts
+            :project-id (plist-get gh-res :project-id)
             :project-title (plist-get gh-res :project-title)
             :project-url (plist-get gh-res :project-url)
+            :status-field-id (plist-get gh-res :status-field-id)
+            :status-options (plist-get gh-res :status-options)
             :notice (plist-get gh-res :notice)
             :error nil
             :last-sync sync-time))))
@@ -297,7 +393,10 @@ Never starts overlapping refresh cycles."
 
 (setq forge-cp-ui-refresh-fn #'forge-cp-refresh
       forge-cp-ui-rebuild-fn #'forge-cp--rebuild-from-cache
-      forge-cp-ui-add-worktree-fn #'forge-cp--optimistically-add-worktree)
+      forge-cp-ui-add-worktree-fn #'forge-cp--optimistically-add-worktree
+      forge-cp-ui-project-meta-fn #'forge-cp--project-meta
+      forge-cp-ui-set-notice-fn #'forge-cp--set-notice
+      forge-cp-ui-update-ticket-fn #'forge-cp--optimistically-update-ticket)
 
 ;;;###autoload
 (defun forge-cp-reload ()

@@ -79,6 +79,18 @@
 (defvar forge-cp-inspect-review-fn nil
   "Optional override `(fn repo number event body callback)' for tests.")
 
+(defvar forge-cp-inspect-edit-issue-fn nil
+  "Optional override `(fn repo number changes callback)' for tests.")
+
+(defvar forge-cp-inspect-set-issue-state-fn nil
+  "Optional override `(fn repo number state callback &optional reason)' for tests.")
+
+(defvar forge-cp-inspect-fetch-labels-fn nil
+  "Optional override `(fn repo callback)' for tests.")
+
+(defvar forge-cp-inspect--issue-edit-in-flight (make-hash-table :test 'equal)
+  "Set of ticket IDs currently saving an issue edit to GitHub.")
+
 ;;;; Magit Section Classes
 
 (defclass forge-cp-inspect-root-section (magit-section) ())
@@ -168,11 +180,18 @@
         (setq pos u-end)))
     out))
 
-(defun forge-cp-inspect--insert-markdown (text &optional indent)
-  "Insert Markdown TEXT with clean indentation and faces."
+(defun forge-cp-inspect--insert-markdown (text &optional indent checklist-ticket)
+  "Insert Markdown TEXT with clean indentation and faces.
+When CHECKLIST-TICKET is a `forge-cp-ticket' with a GitHub repo and number,
+attaches interactive checklist text properties to non-fenced task items."
   (let ((pad (or indent "  "))
         (body (string-trim-right (or text "")))
-        (in-fence nil))
+        (in-fence nil)
+        (task-idx 0)
+        (interactive-chk-p (and checklist-ticket
+                                (forge-cp-ticket-repo checklist-ticket)
+                                (integerp (forge-cp-ticket-number checklist-ticket))
+                                (not (equal (forge-cp-ticket-id checklist-ticket) "UNLINKED")))))
     (if (string-empty-p body)
         (insert pad (propertize "(no description provided)\n"
                                 'font-lock-face 'forge-cp-header-meta))
@@ -188,19 +207,30 @@
             (insert pad
                     (propertize (match-string 2 line) 'font-lock-face 'forge-cp-ticket-id)
                     "\n"))
-           ((string-match "\\`\\([[:space:]]*\\)[-*+][[:space:]]+\\[\\([ xX]\\)\\][[:space:]]*\\(.*\\)\\'"
-                          line)
+           ((string-match
+             "\\`\\([[:space:]]*\\)[-*+][[:space:]]+\\[\\([ xX]\\)\\]\\(?:[[:space:]]+\\(.*\\)\\|\\'\\)\\'"
+             line)
             (let* ((sub-pad (match-string 1 line))
                    (checked (not (string= (match-string 2 line) " ")))
-                   (rest (forge-cp-inspect--format-inline-md (match-string 3 line)))
+                   (raw-rest (or (match-string 3 line) ""))
+                   (rest (forge-cp-inspect--format-inline-md raw-rest))
                    (box (if checked
                             (propertize "☑" 'font-lock-face 'forge-cp-ci-pass)
-                          (propertize "☐" 'font-lock-face 'forge-cp-header-meta))))
+                          (propertize "☐" 'font-lock-face 'forge-cp-header-meta)))
+                   (line-start (point)))
               (insert pad sub-pad box " "
                       (if checked
                           (propertize rest 'font-lock-face 'forge-cp-header-meta)
-                        rest)
-                      "\n")))
+                        rest))
+              (when interactive-chk-p
+                (add-text-properties
+                 line-start (point)
+                 (list 'forge-cp-checklist-index task-idx
+                       'forge-cp-checklist-ticket checklist-ticket
+                       'mouse-face 'highlight
+                       'help-echo "Toggle task checkbox (x or RET)")))
+              (insert "\n")
+              (setq task-idx (1+ task-idx))))
            ((string-match "\\`>[[:space:]]?\\(.*\\)\\'" line)
             (insert pad
                     (propertize (concat "│ " (match-string 1 line))
@@ -293,10 +323,14 @@
 (defun forge-cp-inspect--render-ticket (ticket details loading-p)
   "Render Story/Issue TICKET with optional DETAILS plist into current buffer."
   (let* ((status (or (forge-cp-ticket-board-status ticket) "Active"))
+         (issue-state (or (plist-get details :state) (forge-cp-ticket-state ticket)))
+         (closed-p (and (stringp issue-state) (string= (upcase issue-state) "CLOSED")))
          (id (or (forge-cp-ticket-id ticket) "UNLINKED"))
          (title (or (plist-get details :title) (forge-cp-ticket-title ticket) ""))
          (body (or (plist-get details :body) (forge-cp-ticket-body ticket) ""))
-         (labels (or (plist-get details :labels) (forge-cp-ticket-labels ticket)))
+         (labels (if (plist-member details :labels)
+                     (plist-get details :labels)
+                   (forge-cp-ticket-labels ticket)))
          (assignees (plist-get details :assignees))
          (comments (plist-get details :comments))
          (chk (forge-cp-parse-markdown-checklist body))
@@ -306,6 +340,9 @@
          (follow-str (if forge-cp-inspect-follow-mode-enabled "Follow: ON" "Follow: OFF")))
     (insert " "
             (propertize (format "[%s]" status) 'font-lock-face 'forge-cp-ticket-status-active)
+            (if closed-p
+                (concat " " (propertize "[CLOSED]" 'font-lock-face 'forge-cp-status-closed))
+              "")
             " "
             (propertize id 'font-lock-face 'forge-cp-header-title)
             "  "
@@ -330,13 +367,13 @@
               "\n"))
     (when (> chk-total 0)
       (insert " " (forge-cp-inspect--format-checklist-bar chk-done chk-total 8) "\n"))
-    (insert (propertize " Keys: [A] agy  [c] comment  [o] browse  [I] follow  [g] reload  [q] close\n\n"
+    (insert (propertize " Keys: [s] status  [e] edit  [L] labels  [x/RET] task  [X] close/reopen  [A] agy  [c] comment  [o] browse  [I] follow  [g] reload  [q] close\n\n"
                         'font-lock-face 'forge-cp-header-meta))
     (when-let* ((err (and details (not (plist-get details :ok)) (plist-get details :error))))
       (insert " " (propertize (format "ERROR: %s\n\n" err) 'font-lock-face 'forge-cp-error)))
     (magit-insert-section (forge-cp-inspect-body-section "description" nil)
       (magit-insert-heading (propertize " Description" 'font-lock-face 'forge-cp-ticket-id))
-      (forge-cp-inspect--insert-markdown body "   ")
+      (forge-cp-inspect--insert-markdown body "   " ticket)
       (insert "\n"))
     (when crs
       (magit-insert-section (forge-cp-inspect-prs-section "prs" nil)
@@ -424,7 +461,7 @@
                 "")
               "\n"))
     (insert (propertize
-             " Keys: [RET] open file:line  [A] agy  [r] reply  [x] resolve  [c] comment  [R] review  [o] browse  [I] follow  [g] reload  [q] close\n\n"
+             " Keys: [RET] open file:line  [s] status  [A] agy  [r] reply  [x] resolve  [c] comment  [R] review  [o] browse  [I] follow  [g] reload  [q] close\n\n"
              'font-lock-face 'forge-cp-header-meta))
     (when-let* ((err (and details (not (plist-get details :ok)) (plist-get details :error))))
       (insert " " (propertize (format "ERROR: %s\n\n" err) 'font-lock-face 'forge-cp-error)))
@@ -446,7 +483,7 @@
                                 (propertize (format "☑ %d/%d" (car s-chk) (cdr s-chk))
                                             'font-lock-face 'forge-cp-header-meta))
                       "")))
-          (forge-cp-inspect--insert-markdown s-body "   ")
+          (forge-cp-inspect--insert-markdown s-body "   " parent-ticket)
           (insert "\n"))))
     ;; PR / Branch Description
     (magit-insert-section (forge-cp-inspect-body-section "pr-body" nil)
@@ -675,11 +712,25 @@
       (setq sec (oref sec parent)))
     (and sec (oref sec value))))
 
+(defun forge-cp-inspect--checklist-at-point ()
+  "Return `(TICKET . TASK-INDEX)' if point is on an interactive task line, or nil."
+  (let* ((pos (point))
+         (bol (line-beginning-position))
+         (idx (or (get-text-property pos 'forge-cp-checklist-index)
+                  (get-text-property bol 'forge-cp-checklist-index)))
+         (tkt (or (get-text-property pos 'forge-cp-checklist-ticket)
+                  (get-text-property bol 'forge-cp-checklist-ticket))))
+    (when (and (integerp idx) tkt)
+      (cons tkt idx))))
+
 (defun forge-cp-inspect-visit-thread-location ()
-  "Jump to `file:line' in the CR's local worktree for the review thread at point."
+  "Toggle task checkbox, jump to `file:line' for review thread, or toggle section."
   (interactive)
-  (let ((th (forge-cp-inspect--thread-at-point)))
+  (let ((chk (forge-cp-inspect--checklist-at-point))
+        (th (forge-cp-inspect--thread-at-point)))
     (cond
+     (chk
+      (forge-cp-inspect-toggle-checkbox))
      ((and th (eq forge-cp-inspect--target-kind 'cr))
       (let* ((cr forge-cp-inspect--target)
              (wt (and cr (forge-cp-cr-worktree cr)))
@@ -787,13 +838,17 @@
     (forge-cp-compose--restore-window ret-buf)
     (message "Canceled")))
 
-(defun forge-cp-inspect--open-compose (prompt allow-empty-p submit-fn)
-  "Open `*forge-cp-compose*' in the right split with header PROMPT."
+(defun forge-cp-inspect--open-compose (prompt allow-empty-p submit-fn &optional initial-text)
+  "Open `*forge-cp-compose*' in the right split with header PROMPT.
+When INITIAL-TEXT is a string, pre-populates the compose buffer with it."
   (let ((ret-buf (current-buffer))
         (buf (get-buffer-create forge-cp-compose-buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
-        (erase-buffer))
+        (erase-buffer)
+        (when (stringp initial-text)
+          (insert initial-text)
+          (goto-char (point-min))))
       (if (require 'markdown-mode nil t)
           (markdown-mode)
         (text-mode))
@@ -882,28 +937,30 @@
      (user-error "Nothing inspected to comment on"))))
 
 (defun forge-cp-inspect-toggle-resolve ()
-  "Resolve or unresolve the review thread at point after confirmation."
+  "Toggle Markdown task checkbox at point, or resolve/unresolve review thread."
   (interactive)
-  (let* ((th (forge-cp-inspect--thread-at-point))
-         (tid (and th (forge-cp-review-thread-id th))))
-    (unless tid
-      (user-error "Move point to a review thread first"))
-    (let* ((currently-resolved (forge-cp-review-thread-is-resolved th))
-           (target-resolve (not currently-resolved))
-           (verb (if target-resolve "Resolve" "Unresolve"))
-           (loc (if (forge-cp-review-thread-line th)
-                    (format "%s:%d"
-                            (forge-cp-review-thread-path th)
-                            (forge-cp-review-thread-line th))
-                  (forge-cp-review-thread-path th)))
-           (resolve-fn (or forge-cp-inspect-resolve-fn
-                           #'forge-cp-github-set-thread-resolved-async)))
-      (when (y-or-n-p (format "%s review thread on %s? " verb loc))
-        (message "%sing thread on %s..." (substring verb 0 -1) loc)
-        (funcall resolve-fn tid target-resolve
-                 (lambda (ok err)
-                   (forge-cp-inspect--after-mutation
-                    ok err (format "%sd thread on %s" verb loc))))))))
+  (if (forge-cp-inspect--checklist-at-point)
+      (forge-cp-inspect-toggle-checkbox)
+    (let* ((th (forge-cp-inspect--thread-at-point))
+           (tid (and th (forge-cp-review-thread-id th))))
+      (unless tid
+        (user-error "Move point to a review thread or task checkbox first"))
+      (let* ((currently-resolved (forge-cp-review-thread-is-resolved th))
+             (target-resolve (not currently-resolved))
+             (verb (if target-resolve "Resolve" "Unresolve"))
+             (loc (if (forge-cp-review-thread-line th)
+                      (format "%s:%d"
+                              (forge-cp-review-thread-path th)
+                              (forge-cp-review-thread-line th))
+                    (forge-cp-review-thread-path th)))
+             (resolve-fn (or forge-cp-inspect-resolve-fn
+                             #'forge-cp-github-set-thread-resolved-async)))
+        (when (y-or-n-p (format "%s review thread on %s? " verb loc))
+          (message "%sing thread on %s..." (substring verb 0 -1) loc)
+          (funcall resolve-fn tid target-resolve
+                   (lambda (ok err)
+                     (forge-cp-inspect--after-mutation
+                      ok err (format "%sd thread on %s" verb loc)))))))))
 
 (defun forge-cp-inspect-review ()
   "Submit a Pull Request review (`Approve', `Request changes', or `Comment')."
@@ -946,6 +1003,258 @@
                           ok err (format "Submitted %s review on %s#%d"
                                          action repo num))))))))))))
 
+;;;; In-Place Issue Triage & Interactive Checklists
+
+(defun forge-cp-inspect--current-ticket ()
+  "Return the GitHub Issue `forge-cp-ticket' for the current Inspector view."
+  (let ((tkt (pcase forge-cp-inspect--target-kind
+               ('ticket forge-cp-inspect--target)
+               ('cr forge-cp-inspect--parent-ticket)
+               (_ nil))))
+    (when (and tkt
+               (forge-cp-ticket-repo tkt)
+               (integerp (forge-cp-ticket-number tkt))
+               (not (equal (forge-cp-ticket-id tkt) "UNLINKED")))
+      tkt)))
+
+(defun forge-cp-inspect-compute-label-diff (current-labels desired-labels)
+  "Compute `(:add-labels LIST :remove-labels LIST)' between label lists.
+Compares CURRENT-LABELS against DESIRED-LABELS after trimming and deduping."
+  (cl-flet ((normalize (lst)
+              (let ((seen (make-hash-table :test 'equal))
+                    (out nil))
+                (dolist (item lst)
+                  (when (stringp item)
+                    (let ((trimmed (string-trim item)))
+                      (when (and (not (string-empty-p trimmed))
+                                 (not (gethash trimmed seen)))
+                        (puthash trimmed t seen)
+                        (push trimmed out)))))
+                (nreverse out))))
+    (let* ((cur (normalize current-labels))
+           (des (normalize desired-labels))
+           (add (cl-remove-if (lambda (l) (member l cur)) des))
+           (rem (cl-remove-if (lambda (l) (member l des)) cur)))
+      (list :add-labels add :remove-labels rem))))
+
+(defun forge-cp-inspect--apply-local-ticket-body (buf old-tkt new-body)
+  "Update cached details and target struct in BUF for OLD-TKT with NEW-BODY."
+  (let* ((old-key (forge-cp-inspect--ticket-cache-key old-tkt))
+         (cached (gethash old-key forge-cp-inspect--cache))
+         (chk (forge-cp-parse-markdown-checklist new-body))
+         (updated (copy-forge-cp-ticket old-tkt)))
+    (setf (forge-cp-ticket-body updated) new-body
+          (forge-cp-ticket-checklist-done updated) (car chk)
+          (forge-cp-ticket-checklist-total updated) (cdr chk))
+    (let ((new-key (forge-cp-inspect--ticket-cache-key updated)))
+      (when cached
+        (remhash old-key forge-cp-inspect--cache)
+        (puthash new-key
+                 (plist-put (copy-sequence cached) :body new-body)
+                 forge-cp-inspect--cache)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (and (eq forge-cp-inspect--target-kind 'ticket)
+                   forge-cp-inspect--target
+                   (equal (forge-cp-ticket-id forge-cp-inspect--target)
+                          (forge-cp-ticket-id updated)))
+          (setq forge-cp-inspect--target updated))
+        (when (and (eq forge-cp-inspect--target-kind 'cr)
+                   forge-cp-inspect--parent-ticket
+                   (equal (forge-cp-ticket-id forge-cp-inspect--parent-ticket)
+                          (forge-cp-ticket-id updated)))
+          (setq forge-cp-inspect--parent-ticket updated)))
+      (forge-cp-inspect--render-buffer buf))
+    updated))
+
+(defun forge-cp-inspect-toggle-checkbox ()
+  "Toggle the Markdown task checkbox at point and persist via `gh issue edit'."
+  (interactive)
+  (let ((pair (forge-cp-inspect--checklist-at-point)))
+    (unless pair
+      (user-error "Move point to a Markdown task checkbox line first"))
+    (let* ((tkt (car pair))
+           (idx (cdr pair))
+           (tid (forge-cp-ticket-id tkt))
+           (repo (forge-cp-ticket-repo tkt))
+           (num (forge-cp-ticket-number tkt))
+           (insp-buf (current-buffer)))
+      (unless (and repo (integerp num))
+        (user-error "Cannot edit checklist: issue repository/number unavailable"))
+      (when (gethash tid forge-cp-inspect--issue-edit-in-flight)
+        (user-error "An issue update for %s is already in progress"
+                    (or (forge-cp-ticket-short-id tkt) tid)))
+      (let* ((cached (gethash (forge-cp-inspect--ticket-cache-key tkt)
+                              forge-cp-inspect--cache))
+             (cur-body (or (and cached (plist-get cached :body))
+                           (forge-cp-ticket-body tkt)
+                           ""))
+             (toggled (forge-cp-toggle-markdown-checklist-item cur-body idx)))
+        (unless toggled
+          (user-error "Could not locate task item #%d in issue body" (1+ idx)))
+        (let* ((new-body (car toggled))
+               (checked-p (cdr toggled))
+               (edit-fn (or forge-cp-inspect-edit-issue-fn
+                            #'forge-cp-github-edit-issue-async))
+               (short-id (or (forge-cp-ticket-short-id tkt) tid))
+               (updated-tkt (forge-cp-inspect--apply-local-ticket-body insp-buf tkt new-body)))
+          (puthash tid t forge-cp-inspect--issue-edit-in-flight)
+          (when (functionp forge-cp-ui-update-ticket-fn)
+            (funcall forge-cp-ui-update-ticket-fn tid (list :body new-body)))
+          (message "forge-cp: %s task #%d on %s..."
+                   (if checked-p "checking" "unchecking") (1+ idx) short-id)
+          (funcall
+           edit-fn repo num (list :body new-body)
+           (lambda (ok err)
+             (remhash tid forge-cp-inspect--issue-edit-in-flight)
+             (if ok
+                 (progn
+                   (message "forge-cp: %s task #%d on %s"
+                            (if checked-p "checked" "unchecked") (1+ idx) short-id)
+                   (when (functionp forge-cp-ui-refresh-fn)
+                     (funcall forge-cp-ui-refresh-fn t)))
+               ;; Roll back optimistic body update on error.
+               (forge-cp-inspect--apply-local-ticket-body insp-buf updated-tkt cur-body)
+               (when (functionp forge-cp-ui-update-ticket-fn)
+                 (funcall forge-cp-ui-update-ticket-fn tid (list :body cur-body)))
+               (message "forge-cp: failed to update checklist on %s: %s"
+                        short-id (or err "unknown error"))))))))))
+
+(defun forge-cp-inspect-set-status ()
+  "Transition the inspected Story (or linked Story) on GitHub Project v2."
+  (interactive)
+  (let ((tkt (forge-cp-inspect--current-ticket)))
+    (unless tkt
+      (user-error "No linked GitHub Issue Story in this Inspector view"))
+    (forge-cp-ui-prompt-status-for-ticket tkt)))
+
+(defun forge-cp-inspect-edit-body (&optional ticket)
+  "Edit GitHub Issue body for TICKET (or inspected Story) in `*forge-cp-compose*'."
+  (interactive)
+  (let ((tkt (or ticket (forge-cp-inspect--current-ticket))))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "No GitHub Issue associated with this Story"))
+    (let* ((tid (forge-cp-ticket-id tkt))
+           (repo (forge-cp-ticket-repo tkt))
+           (num (forge-cp-ticket-number tkt))
+           (short-id (or (forge-cp-ticket-short-id tkt) tid))
+           (cached (gethash (forge-cp-inspect--ticket-cache-key tkt)
+                            forge-cp-inspect--cache))
+           (known-body (or (and cached (plist-get cached :ok) (plist-get cached :body))
+                           (forge-cp-ticket-body tkt)))
+           (edit-fn (or forge-cp-inspect-edit-issue-fn
+                        #'forge-cp-github-edit-issue-async))
+           (open-editor
+            (lambda (initial-body)
+              (forge-cp-inspect--open-compose
+               (format "Edit Issue %s#%d body" repo num)
+               t
+               (lambda (new-body)
+                 (message "forge-cp: updating %s body..." short-id)
+                 (funcall
+                  edit-fn repo num (list :body new-body)
+                  (lambda (ok err)
+                    (when ok
+                      (when (functionp forge-cp-ui-update-ticket-fn)
+                        (funcall forge-cp-ui-update-ticket-fn tid (list :body new-body))))
+                    (forge-cp-inspect--after-mutation
+                     ok err (format "Updated body for %s" short-id)))))
+               (or initial-body "")))))
+      (if (stringp known-body)
+          (funcall open-editor known-body)
+        (message "forge-cp: loading current body for %s..." short-id)
+        (let ((fetch-fn (or forge-cp-inspect-fetch-issue-fn
+                            #'forge-cp-github-fetch-issue-details-async)))
+          (funcall fetch-fn repo num
+                   (lambda (res)
+                     (if (plist-get res :ok)
+                         (funcall open-editor (or (plist-get res :body) ""))
+                       (message "forge-cp: failed to load %s body: %s"
+                                short-id (or (plist-get res :error) "unknown error"))))))))))
+
+(defun forge-cp-inspect-edit-labels (&optional ticket)
+  "Edit GitHub Issue labels for TICKET (or inspected Story)."
+  (interactive)
+  (let ((tkt (or ticket (forge-cp-inspect--current-ticket))))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "No GitHub Issue associated with this Story"))
+    (let* ((tid (forge-cp-ticket-id tkt))
+           (repo (forge-cp-ticket-repo tkt))
+           (num (forge-cp-ticket-number tkt))
+           (short-id (or (forge-cp-ticket-short-id tkt) tid))
+           (cached (gethash (forge-cp-inspect--ticket-cache-key tkt)
+                            forge-cp-inspect--cache))
+           (cur-labels (if (and cached (plist-member cached :labels))
+                           (plist-get cached :labels)
+                         (forge-cp-ticket-labels tkt)))
+           (fetch-labels-fn (or forge-cp-inspect-fetch-labels-fn
+                                #'forge-cp-github-fetch-repo-labels-async))
+           (edit-fn (or forge-cp-inspect-edit-issue-fn
+                        #'forge-cp-github-edit-issue-async)))
+      (message "forge-cp: loading labels for %s..." repo)
+      (funcall
+       fetch-labels-fn repo
+       (lambda (ok repo-labels-or-err)
+         (let* ((all-candidates (cl-remove-duplicates
+                                 (append (when ok repo-labels-or-err) cur-labels)
+                                 :test #'equal))
+                (initial (string-join (or cur-labels nil) ","))
+                (picked (completing-read-multiple
+                         (format "Labels for %s (comma-separated): " short-id)
+                         all-candidates nil nil initial))
+                (diff (forge-cp-inspect-compute-label-diff cur-labels picked))
+                (add (plist-get diff :add-labels))
+                (rem (plist-get diff :remove-labels)))
+           (if (and (null add) (null rem))
+               (message "forge-cp: labels unchanged for %s" short-id)
+             (let ((final-labels
+                    (cl-remove-duplicates
+                     (append (cl-remove-if (lambda (l) (member l rem)) cur-labels) add)
+                     :test #'equal)))
+               (message "forge-cp: updating labels on %s..." short-id)
+               (funcall
+                edit-fn repo num (list :add-labels add :remove-labels rem)
+                (lambda (edit-ok edit-err)
+                  (when edit-ok
+                    (when (functionp forge-cp-ui-update-ticket-fn)
+                      (funcall forge-cp-ui-update-ticket-fn tid (list :labels final-labels))))
+                  (forge-cp-inspect--after-mutation
+                   edit-ok edit-err (format "Updated labels on %s" short-id))))))))))))
+
+(defun forge-cp-inspect-toggle-issue-state (&optional ticket)
+  "Close or reopen the GitHub Issue for TICKET (or inspected Story)."
+  (interactive)
+  (let ((tkt (or ticket (forge-cp-inspect--current-ticket))))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "No GitHub Issue associated with this Story"))
+    (let* ((tid (forge-cp-ticket-id tkt))
+           (repo (forge-cp-ticket-repo tkt))
+           (num (forge-cp-ticket-number tkt))
+           (short-id (or (forge-cp-ticket-short-id tkt) tid))
+           (cached (gethash (forge-cp-inspect--ticket-cache-key tkt)
+                            forge-cp-inspect--cache))
+           (cur-state (or (and cached (plist-get cached :state))
+                          (forge-cp-ticket-state tkt)
+                          "OPEN"))
+           (is-closed (string= (upcase cur-state) "CLOSED"))
+           (target-state (if is-closed 'open 'closed))
+           (target-state-str (if is-closed "OPEN" "CLOSED"))
+           (verb (if is-closed "Reopen" "Close"))
+           (gerund (if is-closed "reopening" "closing"))
+           (past (if is-closed "Reopened" "Closed"))
+           (state-fn (or forge-cp-inspect-set-issue-state-fn
+                         #'forge-cp-github-set-issue-state-async)))
+      (when (y-or-n-p (format "%s GitHub issue %s? " verb short-id))
+        (message "forge-cp: %s %s..." gerund short-id)
+        (funcall
+         state-fn repo num target-state
+         (lambda (ok err)
+           (when ok
+             (when (functionp forge-cp-ui-update-ticket-fn)
+               (funcall forge-cp-ui-update-ticket-fn tid (list :state target-state-str))))
+           (forge-cp-inspect--after-mutation
+            ok err (format "%s %s" past short-id))))))))
+
 ;;;; Inspector Major Mode & Keymaps
 
 (defvar forge-cp-inspect-mode-map
@@ -957,6 +1266,10 @@
     (define-key map (kbd "RET") #'forge-cp-inspect-visit-thread-location)
     (define-key map [return]    #'forge-cp-inspect-visit-thread-location)
     (define-key map (kbd "A")   #'forge-cp-ui-send-to-antigravity)
+    (define-key map (kbd "s")   #'forge-cp-inspect-set-status)
+    (define-key map (kbd "e")   #'forge-cp-inspect-edit-body)
+    (define-key map (kbd "L")   #'forge-cp-inspect-edit-labels)
+    (define-key map (kbd "X")   #'forge-cp-inspect-toggle-issue-state)
     (define-key map (kbd "r")   #'forge-cp-inspect-reply)
     (define-key map (kbd "c")   #'forge-cp-inspect-comment)
     (define-key map (kbd "x")   #'forge-cp-inspect-toggle-resolve)
@@ -983,6 +1296,10 @@
       (kbd "RET") #'forge-cp-inspect-visit-thread-location
       [return]    #'forge-cp-inspect-visit-thread-location
       (kbd "A")   #'forge-cp-ui-send-to-antigravity
+      (kbd "s")   #'forge-cp-inspect-set-status
+      (kbd "e")   #'forge-cp-inspect-edit-body
+      (kbd "L")   #'forge-cp-inspect-edit-labels
+      (kbd "X")   #'forge-cp-inspect-toggle-issue-state
       (kbd "r")   #'forge-cp-inspect-reply
       (kbd "c")   #'forge-cp-inspect-comment
       (kbd "x")   #'forge-cp-inspect-toggle-resolve
@@ -1011,7 +1328,10 @@
 
 ;; Register UI callbacks
 (setq forge-cp-ui-inspect-fn #'forge-cp-inspect-at-point
-      forge-cp-ui-toggle-follow-fn #'forge-cp-inspect-toggle-follow)
+      forge-cp-ui-toggle-follow-fn #'forge-cp-inspect-toggle-follow
+      forge-cp-ui-edit-issue-body-fn #'forge-cp-inspect-edit-body
+      forge-cp-ui-edit-issue-labels-fn #'forge-cp-inspect-edit-labels
+      forge-cp-ui-toggle-issue-state-fn #'forge-cp-inspect-toggle-issue-state)
 
 (provide 'forge-cp-inspect)
 ;;; forge-cp-inspect.el ends here

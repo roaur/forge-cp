@@ -134,6 +134,37 @@
 (defvar forge-cp-ui-agy-pick-fn nil
   "Callback `(fn)' invoked to pick or create a repo issue for Antigravity.")
 
+(defvar forge-cp-ui-project-meta-fn nil
+  "Callback `(fn)' returning cached Project v2 metadata plist.")
+
+(defvar forge-cp-ui-set-notice-fn nil
+  "Callback `(fn notice-str)' to surface a non-fatal header notice.")
+
+(defvar forge-cp-ui-update-ticket-fn nil
+  "Callback `(fn tid patch &optional fallback)' for optimistic ticket updates.")
+
+(defvar forge-cp-ui-edit-issue-body-fn nil
+  "Callback `(fn ticket)' invoked to edit a Story's issue body.")
+
+(defvar forge-cp-ui-edit-issue-labels-fn nil
+  "Callback `(fn ticket)' invoked to edit a Story's issue labels.")
+
+(defvar forge-cp-ui-toggle-issue-state-fn nil
+  "Callback `(fn ticket)' invoked to close or reopen a Story's issue.")
+
+;; Testable async overrides for Project v2 mutations
+(defvar forge-cp-ui-add-project-item-fn nil
+  "Optional override `(fn project-id content-id callback)' for tests.")
+
+(defvar forge-cp-ui-update-project-status-fn nil
+  "Optional override `(fn proj-id item-id field-id opt-id cb)' for tests.")
+
+(defvar forge-cp-ui-fetch-issue-node-id-fn nil
+  "Optional override `(fn repo number callback)' for tests.")
+
+(defvar forge-cp-ui-fetch-open-issues-fn nil
+  "Optional override `(fn repos callback)' for tests.")
+
 ;;;; Faces
 
 (defface forge-cp-header-title
@@ -718,10 +749,12 @@ Returns `(LABEL . COMMAND-STRING)'."
       (cons (file-name-nondirectory (car (split-string-and-unquote trimmed)))
             trimmed))))
 
-(defun forge-cp-ui--open-or-toggle-agent (wt-path repo &optional force-new)
+(defun forge-cp-ui--open-or-toggle-agent (wt-path repo &optional force-new ticket)
   "Open or toggle a dedicated coding-agent `ghostel' buffer for WT-PATH.
 Completely separate from the regular `t' shell buffer.
-With non-nil FORCE-NEW, prompt to launch a fresh agent session."
+With non-nil FORCE-NEW, prompt to launch a fresh agent session.
+When TICKET is provided and a fresh session starts, auto-transitions `Todo'
+Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
   (unless (and (stringp wt-path) (file-directory-p wt-path))
     (user-error "Worktree directory does not exist: %s" wt-path))
   (let* ((existing (forge-cp-ui-find-ghostel-buffer wt-path repo 'agent))
@@ -784,7 +817,9 @@ With non-nil FORCE-NEW, prompt to launch a fresh agent session."
         (when-let* ((cp-buf (get-buffer forge-cp-buffer-name)))
           (with-current-buffer cp-buf
             (forge-cp-ui-render forge-cp-ui--tickets forge-cp-ui--meta
-                                forge-cp-ui--cached-worktrees))))))))
+                                forge-cp-ui--cached-worktrees)))
+        (when ticket
+          (forge-cp-ui-maybe-auto-transition-ticket ticket)))))))
 
 ;;;; Formatting & Section Rendering
 
@@ -1150,7 +1185,7 @@ With non-nil FORCE-NEW, prompt to launch a fresh agent session."
              (if forge-cp-ui--active-filter 'forge-cp-notice 'forge-cp-header-meta))
             "\n")
     (insert (propertize
-             " Keys: [TAB] fold  [i] inspect  [t] term  [a] agent  [A] agy  [c] issue  [m/RET] magit  [d] diff  [l] ci-log  [!] attn  [/] filter  [w] wt  [f] todo  [gr] sync  [?] help\n"
+             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [t] term  [a] agent  [A] agy  [c] issue  [m] magit  [d] diff  [l] log  [!] attn  [/] filter  [w] wt  [f] todo  [gr] sync  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -1815,14 +1850,15 @@ With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
 Uses a separate `*ghostel-agent:...*' buffer independent from `t'.
 With prefix arg FORCE-NEW (`C-u a'), prompt to start a fresh agent session."
   (interactive "P")
-  (let ((cr (forge-cp-ui--cr-at-point)))
+  (let ((cr (forge-cp-ui--cr-at-point))
+        (ticket (forge-cp-ui--ticket-at-point)))
     (unless cr
       (user-error "Move point to a PR / branch row first"))
     (let* ((wt (forge-cp-cr-worktree cr))
            (wt-path (and wt (forge-cp-worktree-path wt))))
       (cond
        ((and wt-path (file-directory-p wt-path))
-        (forge-cp-ui--open-or-toggle-agent wt-path (forge-cp-cr-repo cr) force-new))
+        (forge-cp-ui--open-or-toggle-agent wt-path (forge-cp-cr-repo cr) force-new ticket))
        ((y-or-n-p (format "No local worktree checked out for %s. Create one now? "
                           (or (forge-cp-cr-branch cr) (forge-cp-cr-title cr))))
         (forge-cp-ui-new-worktree))
@@ -2038,6 +2074,303 @@ worktree directory."
   (message "forge-cp: Todo stories %s"
            (if forge-cp-ui--include-todo "shown" "hidden")))
 
+;;;; Project v2 Status Transitions & Issue Triage
+
+(defun forge-cp-ui--project-meta ()
+  "Return cached Project v2 metadata plist (`:project-id', `:status-options')."
+  (or (and (functionp forge-cp-ui-project-meta-fn)
+           (funcall forge-cp-ui-project-meta-fn))
+      (when-let* ((buf (get-buffer forge-cp-buffer-name)))
+        (when (buffer-live-p buf)
+          (buffer-local-value 'forge-cp-ui--meta buf)))
+      forge-cp-ui--meta))
+
+(defun forge-cp-ui--find-status-option (status-options target-name)
+  "Find `(CANONICAL-NAME . OPTION-ID)' in STATUS-OPTIONS matching TARGET-NAME."
+  (when (and (stringp target-name) (not (string-empty-p (string-trim target-name))))
+    (let ((needle (forge-cp--normalize-board-status target-name)))
+      (cl-find-if (lambda (pair)
+                    (string= (forge-cp--normalize-board-status (car pair)) needle))
+                  status-options))))
+
+(defun forge-cp-ui--surface-project-notice (notice)
+  "Display non-fatal NOTICE in `*forge-control-plane*' header and echo area."
+  (when (and (stringp notice) (not (string-empty-p notice)))
+    (if (functionp forge-cp-ui-set-notice-fn)
+        (funcall forge-cp-ui-set-notice-fn notice)
+      (when-let* ((buf (get-buffer forge-cp-buffer-name)))
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (setq forge-cp-ui--meta (plist-put (copy-sequence forge-cp-ui--meta) :notice notice))
+            (forge-cp-ui-render forge-cp-ui--tickets forge-cp-ui--meta
+                                forge-cp-ui--cached-worktrees)))))
+    (message "forge-cp: %s" notice)))
+
+(defun forge-cp-ui--completing-read-ordered (prompt candidates &optional default require-match)
+  "Run `completing-read' preserving CANDIDATES display order."
+  (let ((table (lambda (string pred action)
+                 (if (eq action 'metadata)
+                     '(metadata (display-sort-function . identity)
+                                (cycle-sort-function . identity))
+                   (complete-with-action action candidates string pred)))))
+    (completing-read prompt table nil require-match nil nil default)))
+
+(defun forge-cp-ui-transition-ticket-status (ticket target-status &optional quiet-p on-done)
+  "Transition `forge-cp-ticket' TICKET to TARGET-STATUS on GitHub Project v2.
+Automatically adds off-board issues to the active Project v2 board first (and
+resolves their GraphQL `node-id' if missing).  When QUIET-P is non-nil,
+returns nil silently instead of signaling `user-error' when Project v2 metadata
+is unavailable.  Optional ON-DONE is invoked with `(OK-P ERROR-OR-NIL)'."
+  (let* ((meta (forge-cp-ui--project-meta))
+         (project-id (plist-get meta :project-id))
+         (field-id (plist-get meta :status-field-id))
+         (options (plist-get meta :status-options))
+         (opt (forge-cp-ui--find-status-option options target-status))
+         (repo (and ticket (forge-cp-ticket-repo ticket)))
+         (num (and ticket (forge-cp-ticket-number ticket)))
+         (tid (and ticket (forge-cp-ticket-id ticket))))
+    (cond
+     ((or (null ticket) (null repo) (not (integerp num)) (equal tid "UNLINKED"))
+      (if quiet-p nil (user-error "Select a GitHub Issue Story first")))
+     ((or (null project-id) (null field-id) (null options))
+      (if quiet-p
+          nil
+        (user-error "GitHub Project v2 metadata unavailable — sync first (`gr') or check project scope")))
+     ((null opt)
+      (if quiet-p
+          nil
+        (user-error "Status %S is not configured on this Project v2 board" target-status)))
+     (t
+      (let* ((canonical-status (car opt))
+             (option-id (cdr opt))
+             (prev-status (forge-cp-ticket-board-status ticket))
+             (prev-item-id (forge-cp-ticket-project-item-id ticket))
+             (short-id (or (forge-cp-ticket-short-id ticket) tid))
+             (add-fn (or forge-cp-ui-add-project-item-fn
+                         #'forge-cp-github-add-project-item-async))
+             (update-fn (or forge-cp-ui-update-project-status-fn
+                            #'forge-cp-github-update-project-status-async))
+             (node-fn (or forge-cp-ui-fetch-issue-node-id-fn
+                          #'forge-cp-github-fetch-issue-node-id-async)))
+        (cl-labels
+            ((finish-fail (err-msg scope-err-p rollback-p)
+               (when (and rollback-p (functionp forge-cp-ui-update-ticket-fn))
+                 (funcall forge-cp-ui-update-ticket-fn
+                          tid
+                          (list :board-status prev-status
+                                :project-item-id prev-item-id)))
+               (if scope-err-p
+                   (forge-cp-ui--surface-project-notice err-msg)
+                 (message "forge-cp: failed to move %s → %s: %s"
+                          short-id canonical-status (or err-msg "unknown error")))
+               (when (functionp on-done)
+                 (funcall on-done nil err-msg)))
+             (apply-status (item-id)
+               (when (functionp forge-cp-ui-update-ticket-fn)
+                 (funcall forge-cp-ui-update-ticket-fn
+                          tid
+                          (list :board-status canonical-status
+                                :project-item-id item-id)
+                          ticket))
+               (funcall
+                update-fn project-id item-id field-id option-id
+                (lambda (res)
+                  (if (plist-get res :ok)
+                      (progn
+                        (message "forge-cp: moved %s → %s" short-id canonical-status)
+                        (when (functionp forge-cp-ui-refresh-fn)
+                          (funcall forge-cp-ui-refresh-fn t))
+                        (when (functionp on-done)
+                          (funcall on-done t nil)))
+                    (finish-fail (plist-get res :error)
+                                 (plist-get res :scope-error-p)
+                                 t)))))
+             (add-then-apply (node-id)
+               (message "forge-cp: adding %s to Project v2..." short-id)
+               (funcall
+                add-fn project-id node-id
+                (lambda (res)
+                  (if (plist-get res :ok)
+                      (apply-status (plist-get res :item-id))
+                    (finish-fail (plist-get res :error)
+                                 (plist-get res :scope-error-p)
+                                 nil))))))
+          (cond
+           ((and (stringp prev-item-id) (not (string-empty-p prev-item-id)))
+            (message "forge-cp: moving %s → %s..." short-id canonical-status)
+            (apply-status prev-item-id))
+           ((and (stringp (forge-cp-ticket-node-id ticket))
+                 (not (string-empty-p (forge-cp-ticket-node-id ticket))))
+            (add-then-apply (forge-cp-ticket-node-id ticket)))
+           (t
+            (message "forge-cp: resolving GraphQL node ID for %s..." short-id)
+            (funcall
+             node-fn repo num
+             (lambda (ok node-or-err)
+               (if ok
+                   (progn
+                     (when (functionp forge-cp-ui-update-ticket-fn)
+                       (funcall forge-cp-ui-update-ticket-fn tid (list :node-id node-or-err)))
+                     (add-then-apply node-or-err))
+                 (finish-fail node-or-err nil nil))))))
+          t))))))
+
+(defun forge-cp-ui-maybe-auto-transition-ticket (ticket)
+  "Auto-transition TICKET from `Todo' to `In Progress' if configured.
+Returns non-nil if a transition was initiated, nil otherwise."
+  (when (and forge-cp-auto-transition-on-dispatch
+             ticket
+             (forge-cp-ticket-repo ticket)
+             (integerp (forge-cp-ticket-number ticket))
+             (string= (forge-cp--normalize-board-status
+                       (forge-cp-ticket-board-status ticket))
+                      "todo"))
+    (forge-cp-ui-transition-ticket-status ticket "In Progress" t)))
+
+(defun forge-cp-ui-prompt-status-for-ticket (ticket)
+  "Prompt for a Project v2 Status option and transition TICKET."
+  (unless (and ticket
+               (forge-cp-ticket-repo ticket)
+               (integerp (forge-cp-ticket-number ticket))
+               (not (equal (forge-cp-ticket-id ticket) "UNLINKED")))
+    (user-error "Move point to a GitHub Issue Story first"))
+  (let* ((meta (forge-cp-ui--project-meta))
+         (options (plist-get meta :status-options)))
+    (unless (and (plist-get meta :project-id)
+                 (plist-get meta :status-field-id)
+                 options)
+      (user-error "GitHub Project v2 metadata unavailable — sync first (`gr') or check project scope"))
+    (let* ((names (mapcar #'car options))
+           (cur (or (forge-cp-ticket-board-status ticket) ""))
+           (cur-norm (forge-cp--normalize-board-status cur))
+           (default-opt
+            (cond
+             ((string= cur-norm "todo")
+              (car (forge-cp-ui--find-status-option options "In Progress")))
+             ((string= cur-norm "in progress")
+              (car (forge-cp-ui--find-status-option options "Done")))
+             (t
+              (or (car (forge-cp-ui--find-status-option options "In Progress"))
+                  (car names)))))
+           (verb (if (forge-cp-ticket-project-item-id ticket) "Status" "Add to board with Status"))
+           (picked (forge-cp-ui--completing-read-ordered
+                    (format "%s for %s [%s]: "
+                            verb
+                            (or (forge-cp-ticket-short-id ticket) (forge-cp-ticket-id ticket))
+                            (if (string-empty-p cur) "off-board" cur))
+                    names default-opt t)))
+      (when (and (stringp picked) (not (string-empty-p picked)))
+        (forge-cp-ui-transition-ticket-status ticket picked nil)))))
+
+(defun forge-cp-ui-set-status ()
+  "Transition the Story at point between Project v2 Status columns."
+  (interactive)
+  (let ((ticket (forge-cp-ui--ticket-at-point)))
+    (forge-cp-ui-prompt-status-for-ticket ticket)))
+
+(defun forge-cp-ui-add-issue-to-project ()
+  "Add an existing GitHub issue to Project v2 and set its initial Status.
+If point is on an off-board Story, adds it directly; otherwise prompts from
+open issues across local repositories (or accepts `owner/repo#N')."
+  (interactive)
+  (let ((meta (forge-cp-ui--project-meta)))
+    (unless (and (plist-get meta :project-id)
+                 (plist-get meta :status-field-id)
+                 (plist-get meta :status-options))
+      (user-error "GitHub Project v2 metadata unavailable — sync first (`gr') or check project scope")))
+  (let ((tkt (and (derived-mode-p 'forge-control-plane-mode)
+                  (forge-cp-ui--ticket-at-point))))
+    (if (and tkt
+             (forge-cp-ticket-repo tkt)
+             (integerp (forge-cp-ticket-number tkt))
+             (not (equal (forge-cp-ticket-id tkt) "UNLINKED"))
+             (null (forge-cp-ticket-project-item-id tkt)))
+        (forge-cp-ui-prompt-status-for-ticket tkt)
+      (let* ((all-repos (forge-cp-git-list-base-repos forge-cp-ui--cached-worktrees))
+             (gh-repos (cl-remove-if-not
+                        (lambda (pair) (string-match-p "/" (car pair)))
+                        all-repos))
+             (repo-names (mapcar #'car gh-repos))
+             (fetch-fn (or forge-cp-ui-fetch-open-issues-fn
+                           #'forge-cp-github-fetch-open-issues-async)))
+        (if (null repo-names)
+            (let* ((raw (string-trim (read-string "GitHub issue (owner/repo#N): ")))
+                   (parsed (forge-cp-parse-ticket-id raw)))
+              (unless parsed
+                (user-error "Expected format owner/repo#N, got: %s" raw))
+              (forge-cp-ui-prompt-status-for-ticket
+               (forge-cp-ticket-create
+                :id raw
+                :short-id (forge-cp-ticket-short-id-from-id raw)
+                :repo (car parsed)
+                :number (cdr parsed)
+                :title raw
+                :board-status "Off-board")))
+          (progn
+            (message "forge-cp: fetching open issues across %d repos..." (length repo-names))
+            (funcall
+             fetch-fn repo-names
+             (lambda (res)
+               (if (not (plist-get res :ok))
+                   (message "forge-cp: failed to fetch open issues: %s"
+                            (or (plist-get res :error) "unknown error"))
+                 (let* ((issues (plist-get res :issues))
+                        (by-label (make-hash-table :test 'equal))
+                        (labels nil))
+                   (dolist (item issues)
+                     (let ((lbl (format "%-32s  %s"
+                                        (or (forge-cp-ticket-id item) "")
+                                        (or (forge-cp-ticket-title item) ""))))
+                       (puthash lbl item by-label)
+                       (push lbl labels)))
+                   (let* ((picked (forge-cp-ui--completing-read-ordered
+                                   (format "Add issue to Project v2 (%d open, or owner/repo#N): "
+                                           (length issues))
+                                   (nreverse labels) nil nil))
+                          (chosen (or (gethash picked by-label)
+                                      (when-let* ((parsed (forge-cp-parse-ticket-id (string-trim picked))))
+                                        (let ((tid (string-trim picked)))
+                                          (forge-cp-ticket-create
+                                           :id tid
+                                           :short-id (forge-cp-ticket-short-id-from-id tid)
+                                           :repo (car parsed)
+                                           :number (cdr parsed)
+                                           :title tid
+                                           :board-status "Off-board"))))))
+                     (if chosen
+                         (forge-cp-ui-prompt-status-for-ticket chosen)
+                       (user-error "Select an issue or enter owner/repo#N")))))))))))))
+
+(defun forge-cp-ui-edit-issue-body ()
+  "Edit the GitHub Issue body for the Story at point in `*forge-cp-compose*'."
+  (interactive)
+  (let ((tkt (forge-cp-ui--ticket-at-point)))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "Move point to a GitHub Issue Story first"))
+    (if (functionp forge-cp-ui-edit-issue-body-fn)
+        (funcall forge-cp-ui-edit-issue-body-fn tkt)
+      (user-error "Inspector module not loaded"))))
+
+(defun forge-cp-ui-edit-issue-labels ()
+  "Edit GitHub Issue labels for the Story at point."
+  (interactive)
+  (let ((tkt (forge-cp-ui--ticket-at-point)))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "Move point to a GitHub Issue Story first"))
+    (if (functionp forge-cp-ui-edit-issue-labels-fn)
+        (funcall forge-cp-ui-edit-issue-labels-fn tkt)
+      (user-error "Inspector module not loaded"))))
+
+(defun forge-cp-ui-toggle-issue-state ()
+  "Close or reopen the GitHub Issue for the Story at point."
+  (interactive)
+  (let ((tkt (forge-cp-ui--ticket-at-point)))
+    (unless (and tkt (forge-cp-ticket-repo tkt) (integerp (forge-cp-ticket-number tkt)))
+      (user-error "Move point to a GitHub Issue Story first"))
+    (if (functionp forge-cp-ui-toggle-issue-state-fn)
+        (funcall forge-cp-ui-toggle-issue-state-fn tkt)
+      (user-error "Inspector module not loaded"))))
+
 (defun forge-cp-ui--url-at-point ()
   "Return GitHub URL for commit, check, PR, Story, or project header at point."
   (or (when-let* ((cm (forge-cp-ui--commit-at-point)))
@@ -2127,6 +2460,12 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("d" "Diff branch vs merge-base (right pane)" forge-cp-ui-diff-branch)
     ("v" "Visit changed file in worktree"         forge-cp-ui-visit-file)
     ("w" "Create new Story worktree"              forge-cp-ui-new-worktree)]
+   ["Board & Issue Triage"
+    ("s" "Set Story Project v2 status"            forge-cp-ui-set-status)
+    ("P" "Add existing issue to Project v2"       forge-cp-ui-add-issue-to-project)
+    ("e" "Edit Story issue body"                  forge-cp-ui-edit-issue-body)
+    ("L" "Edit Story issue labels"                forge-cp-ui-edit-issue-labels)
+    ("X" "Close / reopen Story issue"             forge-cp-ui-toggle-issue-state)]
    ["Review, CI & Navigation"
     ("i" "Inspect Story / PR & review threads"    forge-cp-ui-inspect)
     ("I" "Toggle Inspector follow-cursor mode"    forge-cp-ui-toggle-inspect-follow)
@@ -2168,6 +2507,11 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "!")         #'forge-cp-ui-next-attention)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
     (define-key map (kbd "w")         #'forge-cp-ui-new-worktree)
+    (define-key map (kbd "s")         #'forge-cp-ui-set-status)
+    (define-key map (kbd "P")         #'forge-cp-ui-add-issue-to-project)
+    (define-key map (kbd "e")         #'forge-cp-ui-edit-issue-body)
+    (define-key map (kbd "L")         #'forge-cp-ui-edit-issue-labels)
+    (define-key map (kbd "X")         #'forge-cp-ui-toggle-issue-state)
     (define-key map (kbd "f")         #'forge-cp-ui-toggle-todo)
     (define-key map (kbd "o")         #'forge-cp-ui-browse)
     (define-key map (kbd "g")         #'forge-cp-ui-refresh)
@@ -2206,6 +2550,11 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "!")         #'forge-cp-ui-next-attention
       (kbd "/")         #'forge-cp-ui-filter
       (kbd "w")         #'forge-cp-ui-new-worktree
+      (kbd "s")         #'forge-cp-ui-set-status
+      (kbd "P")         #'forge-cp-ui-add-issue-to-project
+      (kbd "e")         #'forge-cp-ui-edit-issue-body
+      (kbd "L")         #'forge-cp-ui-edit-issue-labels
+      (kbd "X")         #'forge-cp-ui-toggle-issue-state
       (kbd "f")         #'forge-cp-ui-toggle-todo
       (kbd "o")         #'forge-cp-ui-browse
       (kbd "gr")        #'forge-cp-ui-refresh

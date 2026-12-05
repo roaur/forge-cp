@@ -6,7 +6,7 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 
 - **Unified Story / PR / Worktree Board**: Joins GitHub Projects v2 items, open PRs, CI check status, and local git worktrees into a single foldable `magit-section` view.
 - **KPI Filters & Lazy Tier-2 Details**: Filter by `attention`, `ci-fail`, `ready`, or `active`; unfold any CR with `TAB` to lazily inspect changed files and commits.
-- **Right-Pane Inspector (`*forge-cp-inspect*`)**: Inspect issue/PR descriptions, Markdown task checklists, unresolved review threads with diff hunks, and post comments/reviews.
+- **Right-Pane Inspector (`*forge-cp-inspect*`)**: Inspect issue/PR descriptions, interactive Markdown task checklists (`x`/`RET`), unresolved review threads with diff hunks, in-place issue triage (`s`/`e`/`L`/`X`), and post comments/reviews.
 - **Worktree & Terminal Workflow**: Create managed git worktrees (`w`), jump into Magit (`m`), diff against merge-base (`d`), toggle per-worktree `ghostel` shells (`t`) or coding agents (`a`).
 - **Cross-Repo Issue Picker & Antigravity Desktop Dispatch**: Pick or create GitHub issues across discovered repos (`c`) and dispatch stories to Antigravity Desktop (`A`).
 - **Dedicated Doom Workspace**: Automatically opens and stays isolated in a dedicated `forge-cp` workspace (`persp-mode`).
@@ -15,7 +15,7 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 
 - Emacs 30.1+
 - `magit-section` (4.0+) and `transient` (0.7+)
-- GitHub CLI (`gh`), authenticated with `repo` and `read:project` scopes
+- GitHub CLI (`gh`), authenticated with `repo` and `read:project` scopes (add `project` via `gh auth refresh -s project` for Project v2 board status writes)
 - Optional: `ghostel` (for integrated terminal/agent splits), Antigravity Desktop + `contrib/antigravity/` scripts (for Antigravity status badges and dispatch)
 
 ## Installation (Doom Emacs)
