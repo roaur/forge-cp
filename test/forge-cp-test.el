@@ -1470,6 +1470,142 @@
                      "/mnt/c/Users/roman/git/worktrees/app/gh-15-fix-metrics"))
       (should (equal (alist-get 'tags parsed) '("forge-cp"))))))
 
+(ert-deftest forge-cp-test-agy-worktree-repo-and-branch-scoping ()
+  "Antigravity dispatch must scope worktree lookup to target repo and CR branch."
+  (let* ((tmp-root (make-temp-file "forge-cp-agy-wt-test-" t))
+         (dir-ha (expand-file-name "ha-collector-gh-1" tmp-root))
+         (dir-infra (expand-file-name "homelab-infra-ws-1" tmp-root))
+         (dir-repoless (expand-file-name "repoless-gh-1" tmp-root))
+         (dir-app-p1 (expand-file-name "app-gh-12-part-1" tmp-root))
+         (dir-forge-cp (expand-file-name "forge-cp-gh-9" tmp-root))
+         (forge-cp-tracker-repo nil))
+    (unwind-protect
+        (progn
+          (dolist (d (list dir-ha dir-infra dir-repoless dir-app-p1 dir-forge-cp))
+            (make-directory d t))
+          (let* ((wt-ha (forge-cp-worktree-create
+                         :repo "roaur/ha-collector" :repo-root "/tmp/ha-collector"
+                         :branch "gh-1/collector-fix" :path dir-ha))
+                 (wt-repoless (forge-cp-worktree-create
+                               :repo nil :repo-root "/tmp/local-only"
+                               :branch "gh-1/local-experiment" :path dir-repoless))
+                 (wt-infra (forge-cp-worktree-create
+                            :repo "roaur/homelab-infra" :repo-root "/tmp/homelab-infra"
+                            :branch "wordstream-1/podman" :path dir-infra))
+                 (wt-app-p1 (forge-cp-worktree-create
+                             :repo "roaur/app" :repo-root "/tmp/app"
+                             :branch "gh-12/part-1" :path dir-app-p1))
+                 (wt-forge-cp (forge-cp-worktree-create
+                               :repo "roaur/forge-cp" :repo-root "/tmp/forge-cp"
+                               :branch "gh-9/agy-worktree-repo-match" :path dir-forge-cp))
+                 (cached (list wt-ha wt-repoless wt-infra wt-app-p1 wt-forge-cp))
+                 ;; 1. Same issue #1 in another repo + repo-less gh-1 worktree
+                 (tkt-fcp-1 (forge-cp-ticket-create
+                             :id "roaur/forge-cp#1" :short-id "forge-cp#1"
+                             :repo "roaur/forge-cp" :number 1
+                             :title "Project v2 mutations"))
+                 ;; 2. Multi-repo Story with cross-repo CR in homelab-infra
+                 (cr-infra (forge-cp-cr-create
+                            :forge 'github :ticket-id "roaur/wordstream#1"
+                            :repo "roaur/homelab-infra" :number 5
+                            :title "Podman unit" :status 'open
+                            :branch "wordstream-1/podman" :worktree wt-infra))
+                 (tkt-ws-1 (forge-cp-ticket-create
+                            :id "roaur/wordstream#1" :short-id "wordstream#1"
+                            :repo "roaur/wordstream" :number 1
+                            :title "Containerize wordstream"
+                            :crs (list cr-infra)))
+                 ;; 3. Sibling CRs in the same repo (one checked out, one remote-only)
+                 (cr-app-p1 (forge-cp-cr-create
+                             :forge 'github :ticket-id "roaur/app#12"
+                             :repo "roaur/app" :number 101
+                             :title "Part 1" :status 'open
+                             :branch "gh-12/part-1" :worktree wt-app-p1))
+                 (cr-app-p2 (forge-cp-cr-create
+                             :forge 'github :ticket-id "roaur/app#12"
+                             :repo "roaur/app" :number 102
+                             :title "Part 2" :status 'open
+                             :branch "gh-12/part-2" :worktree nil))
+                 (tkt-app-12 (forge-cp-ticket-create
+                              :id "roaur/app#12" :short-id "app#12"
+                              :repo "roaur/app" :number 12
+                              :title "Two-part feature"
+                              :crs (list cr-app-p1 cr-app-p2)))
+                 ;; 4. Valid same-repo match via cached worktrees
+                 (tkt-fcp-9 (forge-cp-ticket-create
+                             :id "roaur/forge-cp#9" :short-id "forge-cp#9"
+                             :repo "roaur/forge-cp" :number 9
+                             :title "Scope worktree lookup")))
+            ;; 1. Must NOT attach ha-collector or repo-less gh-1 worktree to roaur/forge-cp#1
+            (should (null (forge-cp-agy--find-existing-worktree
+                           tkt-fcp-1 nil "roaur/forge-cp" cached)))
+            ;; 2a. Multi-repo Story row (target roaur/wordstream) must NOT attach homelab-infra's worktree
+            (should (null (forge-cp-agy--find-existing-worktree
+                           tkt-ws-1 nil "roaur/wordstream" cached)))
+            ;; 2b. Dispatching directly from homelab-infra CR row DOES reuse homelab-infra's worktree
+            (should (equal (forge-cp-agy--find-existing-worktree
+                            tkt-ws-1 cr-infra "roaur/homelab-infra" cached)
+                           (cons dir-infra "wordstream-1/podman")))
+            ;; 3a. Sibling CR #102 (unchecked-out branch gh-12/part-2) must NOT hijack #101's worktree
+            (should (null (forge-cp-agy--find-existing-worktree
+                           tkt-app-12 cr-app-p2 "roaur/app" cached)))
+            ;; 3b. CR #101 and Story row (cr=nil) DO reuse gh-12/part-1
+            (should (equal (forge-cp-agy--find-existing-worktree
+                            tkt-app-12 cr-app-p1 "roaur/app" cached)
+                           (cons dir-app-p1 "gh-12/part-1")))
+            (should (equal (forge-cp-agy--find-existing-worktree
+                            tkt-app-12 nil "roaur/app" cached)
+                           (cons dir-app-p1 "gh-12/part-1")))
+            ;; 4. Valid same-repo cached worktree for roaur/forge-cp#9 IS reused
+            (should (equal (forge-cp-agy--find-existing-worktree
+                            tkt-fcp-9 nil "roaur/forge-cp" cached)
+                           (cons dir-forge-cp "gh-9/agy-worktree-repo-match")))
+            ;; 5. build-session & execute-dispatch for unchecked-out CR #102 check out PR branch remotely,
+            ;;    and cross-repo CR dispatch fetches comments from the Issue's repo (not CR's repo).
+            (cl-letf (((symbol-function 'forge-cp-agy--cached-worktrees) (lambda () cached))
+                      ((symbol-function 'forge-cp-git-list-base-repos)
+                       (lambda (&optional _)
+                         '(("roaur/app" . "/tmp/app")
+                           ("roaur/wordstream" . "/tmp/wordstream")
+                           ("roaur/homelab-infra" . "/tmp/homelab-infra"))))
+                      ((symbol-function 'forge-cp-agy-resolve-project)
+                       (lambda (p &optional _)
+                         (list :project-id (concat "proj:" (file-name-nondirectory (or p "")))
+                               :project-name (file-name-nondirectory (or p ""))
+                               :fallback-p nil :note nil))))
+              (let* ((sess-ws (forge-cp-agy--build-session tkt-ws-1 nil))
+                     (sess-infra (forge-cp-agy--build-session tkt-ws-1 cr-infra))
+                     (sess-p2 (forge-cp-agy--build-session tkt-app-12 cr-app-p2))
+                     (wt-args nil)
+                     (details-repo nil)
+                     (forge-cp-agy-create-worktree-fn
+                      (lambda (base br remote-p cb)
+                        (setq wt-args (list base br remote-p))
+                        (funcall cb t "/tmp/wt/app/gh-12-part-2")))
+                     (forge-cp-agy-fetch-issue-details-fn
+                      (lambda (r _num cb)
+                        (setq details-repo r)
+                        (funcall cb (list :ok t :body "body" :labels nil :comments nil))))
+                     (forge-cp-agy-dispatch-fn
+                      (lambda (_payload cb)
+                        (funcall cb t (list :conversation-id "conv-ok")))))
+                ;; Multi-repo Story session uses wordstream base repo with no mismatched worktree
+                (should (equal (plist-get sess-ws :repo) "roaur/wordstream"))
+                (should (null (plist-get sess-ws :existing-worktree-path)))
+                ;; Cross-repo CR session uses homelab-infra worktree AND fetches comments from wordstream
+                (should (equal (plist-get sess-infra :repo) "roaur/homelab-infra"))
+                (should (equal (plist-get sess-infra :existing-worktree-path) dir-infra))
+                (forge-cp-agy--execute-dispatch sess-infra nil)
+                (should (equal details-repo "roaur/wordstream"))
+                ;; Unchecked-out PR #102 session checks out remote branch gh-12/part-2
+                (should (null (plist-get sess-p2 :existing-worktree-path)))
+                (should (equal (plist-get sess-p2 :checkout-branch) "gh-12/part-2"))
+                (should (eq (plist-get sess-p2 :existing-remote-p) t))
+                (should (equal (forge-cp-agy--session-target-branch sess-p2) "gh-12/part-2"))
+                (forge-cp-agy--execute-dispatch sess-p2 nil)
+                (should (equal wt-args '("/tmp/app" "gh-12/part-2" t)))))))
+      (delete-directory tmp-root t))))
+
 ;;;; Dedicated Doom Workspace Integration
 
 (defvar persp-mode)
