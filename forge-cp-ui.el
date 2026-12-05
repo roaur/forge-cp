@@ -101,6 +101,13 @@
 (defvar-local forge-cp-ui--active-filter nil
   "Active KPI filter: nil (all), `'attention', `'ci-fail', `'ready', `'active'.")
 
+(defvar-local forge-cp-ui--repo-filter nil
+  "Active repository filter (\"owner/repo\" or short name), or nil for all repos.")
+
+(defvar-local forge-cp-ui--group-by nil
+  "Active board grouping mode: `'story' or `'repo'.
+Defaults to `forge-cp-default-grouping'.")
+
 (defvar-local forge-cp-ui--meta nil
   "Header metadata plist (`:project-title', `:last-sync', `:syncing', etc.).")
 
@@ -287,9 +294,139 @@
   "Face for stale active PR/branch age indicators."
   :group 'forge-cp)
 
+(defface forge-cp-story-header
+  '((((class color) (min-colors 256) (background dark))
+     :background "#252932" :overline "#3b4252" :extend t)
+    (((class color) (min-colors 256) (background light))
+     :background "#eaedf2" :overline "#cbd2dc" :extend t)
+    (t :inherit magit-section-heading :extend t))
+  "Full-width shaded banner face for active Story and Repo card headers."
+  :group 'forge-cp)
+
+(defface forge-cp-story-header-todo
+  '((((class color) (min-colors 256) (background dark))
+     :background "#1d2028" :overline "#2e3440" :extend t)
+    (((class color) (min-colors 256) (background light))
+     :background "#f2f4f7" :overline "#d8dee9" :extend t)
+    (t :inherit font-lock-comment-face :extend t))
+  "Subtle muted banner face for Todo Story card headers."
+  :group 'forge-cp)
+
+(defface forge-cp-tree-gutter
+  '((((class color) (min-colors 256) (background dark))
+     :foreground "#4c566a")
+    (((class color) (min-colors 256) (background light))
+     :foreground "#aeb7c4")
+    (t :inherit shadow))
+  "Subtle face for vertical tree connectors inside Story/Repo cards."
+  :group 'forge-cp)
+
+(defface forge-cp-dimmed
+  '((t :inherit shadow))
+  "Dimmed face for completed (MERGED/CLOSED) CR rows."
+  :group 'forge-cp)
+
+(defface forge-cp-action-urgent
+  '((t :inherit error :weight bold :inverse-video t))
+  "Face for urgent agent-waiting/error action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-action-error
+  '((t :inherit error :weight bold))
+  "Face for failing CI, conflict, and changes-requested action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-action-warn
+  '((t :inherit warning :weight bold))
+  "Face for in-flight review, comment, CI-run, and agent-run action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-action-ready
+  '((t :inherit success :weight bold))
+  "Face for merge-ready action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-action-info
+  '((t :inherit font-lock-keyword-face :weight bold))
+  "Face for local-actionable (open PR / dirty) action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-action-muted
+  '((t :inherit font-lock-comment-face))
+  "Face for low-priority or terminal action pills."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-0
+  '((((class color) (background dark))  :foreground "#56b6c2" :weight bold)
+    (((class color) (background light)) :foreground "#0b7285" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 0 (cyan/teal)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-1
+  '((((class color) (background dark))  :foreground "#e5c07b" :weight bold)
+    (((class color) (background light)) :foreground "#b45309" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 1 (amber)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-2
+  '((((class color) (background dark))  :foreground "#c678dd" :weight bold)
+    (((class color) (background light)) :foreground "#7e22ce" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 2 (violet)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-3
+  '((((class color) (background dark))  :foreground "#98c379" :weight bold)
+    (((class color) (background light)) :foreground "#15803d" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 3 (green)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-4
+  '((((class color) (background dark))  :foreground "#61afef" :weight bold)
+    (((class color) (background light)) :foreground "#1d4ed8" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 4 (blue)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-5
+  '((((class color) (background dark))  :foreground "#e06c75" :weight bold)
+    (((class color) (background light)) :foreground "#be123c" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 5 (rose)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-6
+  '((((class color) (background dark))  :foreground "#d19a66" :weight bold)
+    (((class color) (background light)) :foreground "#c2410c" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 6 (orange)."
+  :group 'forge-cp)
+
+(defface forge-cp-repo-7
+  '((((class color) (background dark))  :foreground "#7dcfff" :weight bold)
+    (((class color) (background light)) :foreground "#0369a1" :weight bold)
+    (t :inherit bold))
+  "Deterministic repository accent color 7 (sky)."
+  :group 'forge-cp)
+
+(defconst forge-cp-ui--repo-palette
+  [forge-cp-repo-0
+   forge-cp-repo-1
+   forge-cp-repo-2
+   forge-cp-repo-3
+   forge-cp-repo-4
+   forge-cp-repo-5
+   forge-cp-repo-6
+   forge-cp-repo-7]
+  "Vector of theme-aware faces used for deterministic per-repository coloring.")
+
 ;;;; Magit Section Classes & Stable Identity Methods
 
 (defclass forge-cp-root-section (magit-section) ())
+(defclass forge-cp-repo-section (magit-section) ())
 (defclass forge-cp-ticket-section (magit-section) ())
 (defclass forge-cp-cr-section (magit-section) ())
 (defclass forge-cp-checks-group-section (magit-section) ())
@@ -298,6 +435,10 @@
 (defclass forge-cp-file-section (magit-section) ())
 (defclass forge-cp-commits-group-section (magit-section) ())
 (defclass forge-cp-commit-section (magit-section) ())
+
+(cl-defmethod magit-section-ident-value ((section forge-cp-repo-section))
+  "Return stable identity string for a repository group SECTION."
+  (or (plist-get (oref section value) :repo) "unknown"))
 
 (cl-defmethod magit-section-ident-value ((section forge-cp-ticket-section))
   "Return stable identity string for a ticket SECTION."
@@ -964,21 +1105,247 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
     ('active    (forge-cp-ui--cr-active-work-p cr))
     (_ t)))
 
-(defun forge-cp-ui-filter-tickets (tickets filter)
-  "Return filtered copy of TICKETS matching KPI FILTER symbol."
-  (if (or (null filter) (eq filter 'all))
-      tickets
-    (let ((out nil))
+(defun forge-cp-ui--repo-short-name (repo)
+  "Return short display name for REPO (\"owner/repo\" -> \"repo\")."
+  (if (and (stringp repo) (not (string-empty-p repo)))
+      (file-name-nondirectory (directory-file-name repo))
+    ""))
+
+(defun forge-cp-ui-repo-face (repo)
+  "Return deterministic theme-aware face symbol for REPO.
+Checks `forge-cp-repo-face-alist' for full or short name overrides before
+hashing into `forge-cp-ui--repo-palette'."
+  (let ((short (forge-cp-ui--repo-short-name repo)))
+    (cond
+     ((or (null repo) (string-empty-p short) (equal repo "UNLINKED"))
+      'forge-cp-ticket-id)
+     ((cdr (assoc repo forge-cp-repo-face-alist)))
+     ((cdr (assoc short forge-cp-repo-face-alist)))
+     (t
+      (let ((h 5381))
+        (dotimes (i (length short))
+          (setq h (mod (+ (* h 33) (aref short i)) 1000003)))
+        (aref forge-cp-ui--repo-palette
+              (mod h (length forge-cp-ui--repo-palette))))))))
+
+(defun forge-cp-ui--repo-matches-p (repo filter)
+  "Return non-nil when REPO matches repository FILTER."
+  (or (null filter)
+      (and (stringp repo)
+           (or (equal repo filter)
+               (equal (forge-cp-ui--repo-short-name repo)
+                      (forge-cp-ui--repo-short-name filter))))))
+
+(defun forge-cp-ui--pad-right (str width)
+  "Pad or truncate STR to exact display WIDTH columns using `string-width'."
+  (let* ((s (or str ""))
+         (w (string-width s)))
+    (cond
+     ((= w width) s)
+     ((< w width) (concat s (make-string (- width w) ?\s)))
+     (t (truncate-string-to-width s width nil ?\s "…")))))
+
+(defun forge-cp-ui--apply-banner-face (heading banner-face)
+  "Compose BANNER-FACE onto HEADING via `font-lock-face', preserving inner faces.
+Includes the trailing newline so `:extend t' spans the full window width."
+  (let* ((line (if (string-suffix-p "\n" heading)
+                   (copy-sequence heading)
+                 (concat heading "\n")))
+         (len (length line))
+         (pos 0))
+    (while (< pos len)
+      (let* ((next (or (next-single-property-change pos 'font-lock-face line) len))
+             (cur (get-text-property pos 'font-lock-face line))
+             (combined (cond
+                        ((null cur) banner-face)
+                        ((listp cur) (append cur (list banner-face)))
+                        (t (list cur banner-face)))))
+        (put-text-property pos next 'font-lock-face combined line)
+        (setq pos next)))
+    line))
+
+(defun forge-cp-ui--current-grouping ()
+  "Return active board grouping symbol (`'story' or `'repo')."
+  (or forge-cp-ui--group-by forge-cp-default-grouping 'story))
+
+(defun forge-cp-ui--cr-next-action (cr)
+  "Compute deterministic highest-priority next-action plist for CR.
+Returns plist `(:label STRING :face FACE :priority INT :terminal BOOL)'."
+  (let* ((status (forge-cp-cr-status cr))
+         (wt (forge-cp-cr-worktree cr))
+         (wt-path (and wt (forge-cp-worktree-path wt)))
+         (agent-buf (and wt-path
+                         (forge-cp-ui-find-ghostel-buffer
+                          wt-path (forge-cp-cr-repo cr) 'agent)))
+         (agent-st (and agent-buf (forge-cp-ui-agent-status agent-buf)))
+         (agy-info (and wt-path
+                        (forge-cp-ui-antigravity-status-for-path wt-path)))
+         (agy-st (and agy-info (plist-get agy-info :status)))
+         (unresolved (or (forge-cp-cr-unresolved-comments cr) 0))
+         (ds (forge-cp-cr-effective-diffstat cr))
+         (has-diff (and ds (> (+ (or (plist-get ds :additions) 0)
+                                 (or (plist-get ds :deletions) 0))
+                              0)))
+         (ahead (if wt (or (forge-cp-worktree-ahead wt) 0) 0))
+         (dirty (and wt (forge-cp-worktree-dirty wt))))
+    (cond
+     ((eq agent-st 'waiting)
+      (list :label "! AGT WAIT" :face 'forge-cp-action-urgent :priority 0 :terminal nil))
+     ((eq agy-st 'waiting)
+      (list :label "! AGY WAIT" :face 'forge-cp-action-urgent :priority 1 :terminal nil))
+     ((eq agy-st 'error)
+      (list :label "! AGY ERR" :face 'forge-cp-action-urgent :priority 2 :terminal nil))
+     ((eq status 'merged)
+      (list :label "✓ MERGED" :face 'forge-cp-action-muted :priority 17 :terminal t))
+     ((eq status 'closed)
+      (list :label "✕ CLOSED" :face 'forge-cp-action-muted :priority 18 :terminal t))
+     ((eq (forge-cp-cr-ci-status cr) 'fail)
+      (list :label "✗ FIX CI" :face 'forge-cp-action-error :priority 3 :terminal nil))
+     ((eq (forge-cp-cr-mergeable cr) 'conflicting)
+      (list :label "⚠ CONFLICT" :face 'forge-cp-action-error :priority 4 :terminal nil))
+     ((equal (forge-cp-cr-review-state cr) "CHANGES_REQUESTED")
+      (list :label "✎ CHANGES" :face 'forge-cp-action-error :priority 5 :terminal nil))
+     ((> unresolved 0)
+      (list :label (if (> unresolved 9) "⚠ 9+ UNRES" (format "⚠ %d UNRES" unresolved))
+            :face 'forge-cp-action-warn :priority 6 :terminal nil))
+     ((eq agy-st 'running)
+      (list :label "● AGY RUN" :face 'forge-cp-action-warn :priority 7 :terminal nil))
+     ((eq agent-st 'running)
+      (list :label "● AGT RUN" :face 'forge-cp-action-warn :priority 8 :terminal nil))
+     ((forge-cp-ui--cr-ready-p cr)
+      (list :label "✓ MERGE" :face 'forge-cp-action-ready :priority 9 :terminal nil))
+     ((eq (forge-cp-cr-ci-status cr) 'running)
+      (list :label "● CI RUN" :face 'forge-cp-action-warn :priority 10 :terminal nil))
+     ((equal (forge-cp-cr-review-state cr) "REVIEW_REQUIRED")
+      (list :label "◌ REVIEW" :face 'forge-cp-action-warn :priority 11 :terminal nil))
+     ((and (eq status 'not-opened) (or (> ahead 0) has-diff))
+      (list :label "↑ OPEN PR" :face 'forge-cp-action-info :priority 12 :terminal nil))
+     ((and (eq status 'not-opened) dirty)
+      (list :label "✎ DIRTY" :face 'forge-cp-action-info :priority 13 :terminal nil))
+     ((eq status 'open)
+      (list :label "● OPEN" :face 'forge-cp-action-info :priority 14 :terminal nil))
+     ((eq status 'draft)
+      (list :label "◐ DRAFT" :face 'forge-cp-action-muted :priority 15 :terminal nil))
+     (t
+      (list :label "○ LOCAL" :face 'forge-cp-action-muted :priority 16 :terminal nil)))))
+
+(defun forge-cp-ui--format-action-pill (cr)
+  "Return fixed-width (10-column) propertized action pill string for CR."
+  (let* ((act (forge-cp-ui--cr-next-action cr))
+         (lbl (forge-cp-ui--pad-right (plist-get act :label) 10)))
+    (propertize lbl 'font-lock-face (plist-get act :face))))
+
+(defun forge-cp-ui--format-cr-state-ci (cr &optional dimmed)
+  "Return compact 7-column status+CI badge string for CR."
+  (let* ((status (forge-cp-cr-status cr))
+         (ci (forge-cp-cr-ci-status cr))
+         (ci-icon (pcase ci
+                    ('pass    (propertize "✓" 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-ci-pass)))
+                    ('fail    (propertize "✗" 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-ci-fail)))
+                    ('running (propertize "●" 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-ci-running)))
+                    (_        " "))))
+    (pcase status
+      ('open       (concat (propertize "OPEN " 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-status-open)) " " ci-icon))
+      ('draft      (concat (propertize "DRAFT" 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-status-draft)) " " ci-icon))
+      ('not-opened (propertize "LOCAL  " 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-status-not-opened)))
+      ('merged     (propertize "MERGED " 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-status-merged)))
+      ('closed     (propertize "CLOSED " 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-status-closed)))
+      (_           (propertize "OTHER  " 'font-lock-face 'forge-cp-dimmed)))))
+
+(defun forge-cp-ui--format-diffstat-compact (cr &optional dimmed wide-p)
+  "Format compact inline diffstat for CR rows (`+190/-24' or with `(4f)')."
+  (if-let* ((ds (forge-cp-cr-effective-diffstat cr)))
+      (let ((adds (or (plist-get ds :additions) 0))
+            (dels (or (plist-get ds :deletions) 0))
+            (files (or (plist-get ds :changed-files) 0)))
+        (if (= (+ adds dels files) 0)
+            ""
+          (concat
+           (propertize (format "+%d" adds)
+                       'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-ci-pass))
+           (propertize "/" 'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-header-meta))
+           (propertize (format "-%d" dels)
+                       'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-ci-fail))
+           (if (and wide-p (> files 0))
+               (propertize (format " (%df)" files)
+                           'font-lock-face (if dimmed 'forge-cp-dimmed 'forge-cp-header-meta))
+             ""))))
+    ""))
+
+(defun forge-cp-ui-filter-tickets (tickets filter &optional repo-filter)
+  "Return filtered copy of TICKETS matching KPI FILTER and optional REPO-FILTER."
+  (let ((kpi-active (and filter (not (eq filter 'all))))
+        (repo-active (and (stringp repo-filter) (not (string-empty-p repo-filter)))))
+    (if (and (not kpi-active) (not repo-active))
+        tickets
+      (let ((out nil))
+        (dolist (tkt tickets)
+          (let* ((crs (forge-cp-ticket-crs tkt))
+                 (matched-crs
+                  (cl-remove-if-not
+                   (lambda (cr)
+                     (and (or (not kpi-active)
+                              (forge-cp-ui--cr-matches-filter-p cr filter))
+                          (or (not repo-active)
+                              (forge-cp-ui--repo-matches-p (forge-cp-cr-repo cr) repo-filter))))
+                   crs)))
+            (cond
+             (matched-crs
+              (let ((copy (copy-forge-cp-ticket tkt)))
+                (setf (forge-cp-ticket-crs copy) matched-crs)
+                (push copy out)))
+             ((and (null crs)
+                   (not kpi-active)
+                   repo-active
+                   (forge-cp-ui--repo-matches-p (forge-cp-ticket-repo tkt) repo-filter))
+              (push (copy-forge-cp-ticket tkt) out)))))
+        (nreverse out)))))
+
+(defun forge-cp-ui--compute-repo-summaries (tickets)
+  "Compute per-repository summary plists across TICKETS for the header strip.
+Sorted by attention count desc, active CR count desc, then short name asc."
+  (let ((by-repo (make-hash-table :test 'equal))
+        (result nil))
+    (cl-flet ((ensure-entry (repo)
+                (or (gethash repo by-repo)
+                    (let ((e (list :repo repo
+                                   :short (forge-cp-ui--repo-short-name repo)
+                                   :attn 0
+                                   :ready 0
+                                   :active 0
+                                   :total-crs 0
+                                   :stories 0)))
+                      (puthash repo e by-repo)
+                      e))))
       (dolist (tkt tickets)
-        (let ((matched-crs
-               (cl-remove-if-not
-                (lambda (cr) (forge-cp-ui--cr-matches-filter-p cr filter))
-                (forge-cp-ticket-crs tkt))))
-          (when matched-crs
-            (let ((copy (copy-forge-cp-ticket tkt)))
-              (setf (forge-cp-ticket-crs copy) matched-crs)
-              (push copy out)))))
-      (nreverse out))))
+        (let ((crs (forge-cp-ticket-crs tkt)))
+          (if crs
+              (dolist (cr crs)
+                (when-let* ((repo (forge-cp-cr-repo cr)))
+                  (unless (string-empty-p repo)
+                    (let ((e (ensure-entry repo)))
+                      (plist-put e :total-crs (1+ (plist-get e :total-crs)))
+                      (when (forge-cp-ui--cr-attention-reason cr)
+                        (plist-put e :attn (1+ (plist-get e :attn))))
+                      (when (forge-cp-ui--cr-ready-p cr)
+                        (plist-put e :ready (1+ (plist-get e :ready))))
+                      (unless (memq (forge-cp-cr-status cr) '(merged closed))
+                        (plist-put e :active (1+ (plist-get e :active))))))))
+            (when-let* ((repo (forge-cp-ticket-repo tkt)))
+              (unless (string-empty-p repo)
+                (let ((e (ensure-entry repo)))
+                  (plist-put e :stories (1+ (plist-get e :stories))))))))))
+    (maphash (lambda (_k v) (push v result)) by-repo)
+    (sort result
+          (lambda (a b)
+            (let ((aa (plist-get a :attn))
+                  (ba (plist-get b :attn))
+                  (ac (plist-get a :active))
+                  (bc (plist-get b :active)))
+              (cond
+               ((/= aa ba) (> aa ba))
+               ((/= ac bc) (> ac bc))
+               (t (string< (plist-get a :short) (plist-get b :short)))))))))
 
 (defun forge-cp-ui--compute-kpis (tickets)
   "Compute Mission Control KPI counts across all CRs in TICKETS."
@@ -1088,24 +1455,56 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
                 (propertize (format "%d/%d" merged denom)
                             'font-lock-face 'forge-cp-header-meta))))))
 
-(defun forge-cp-ui--format-story-pipeline-line (rollup)
-  "Format Line 2 lifecycle pipeline breakdown for an expanded Story."
-  (let ((stages (list (cons "Local"  (plist-get rollup :local))
-                      (cons "Draft"  (plist-get rollup :draft))
-                      (cons "Open"   (plist-get rollup :open))
-                      (cons "Review" (plist-get rollup :review))
-                      (cons "Merged" (plist-get rollup :merged)))))
+(defun forge-cp-ui--format-story-subline (ticket rollup)
+  "Format concise sub-line (multi-repo list + non-zero Pipeline) for TICKET.
+Uses ROLLUP from `forge-cp-ticket-rollup'."
+  (let* ((crs (forge-cp-ticket-crs ticket))
+         (home-repo (forge-cp-ticket-repo ticket))
+         (cr-repos (delete-dups
+                    (delq nil (mapcar #'forge-cp-cr-repo crs))))
+         (show-repos-p (or (> (length cr-repos) 1)
+                           (and (= (length cr-repos) 1)
+                                home-repo
+                                (not (equal (car cr-repos) home-repo)))))
+         (repos-part
+          (when show-repos-p
+            (concat
+             (propertize "Repos: " 'font-lock-face 'forge-cp-header-meta)
+             (mapconcat
+              (lambda (r)
+                (propertize (forge-cp-ui--repo-short-name r)
+                            'font-lock-face (forge-cp-ui-repo-face r)))
+              cr-repos
+              (propertize ", " 'font-lock-face 'forge-cp-header-meta))
+             (propertize "  ·  " 'font-lock-face 'forge-cp-header-meta))))
+         (stages (cl-remove-if-not
+                  (lambda (pair) (> (cdr pair) 0))
+                  (list (cons "Local"  (plist-get rollup :local))
+                        (cons "Draft"  (plist-get rollup :draft))
+                        (cons "Open"   (plist-get rollup :open))
+                        (cons "Review" (plist-get rollup :review))
+                        (cons "Merged" (plist-get rollup :merged))
+                        (cons "Closed" (plist-get rollup :closed)))))
+         (pipe-body
+          (if stages
+              (mapconcat
+               (lambda (pair)
+                 (let ((label (car pair))
+                       (cnt (cdr pair)))
+                   (propertize (format "%d %s" cnt label)
+                               'font-lock-face
+                               (pcase label
+                                 ("Merged" 'forge-cp-status-merged)
+                                 ("Closed" 'forge-cp-dimmed)
+                                 (_ 'forge-cp-ticket-status-active)))))
+               stages
+               (propertize " → " 'font-lock-face 'forge-cp-header-meta))
+            (propertize "0 Active" 'font-lock-face 'forge-cp-header-meta))))
     (concat
-     (propertize "  Pipeline: " 'font-lock-face 'forge-cp-header-meta)
-     (mapconcat
-      (lambda (pair)
-        (let ((label (car pair))
-              (cnt (cdr pair)))
-          (propertize (format "%d %s" cnt label)
-                      'font-lock-face
-                      (if (> cnt 0) 'forge-cp-ticket-status-active 'forge-cp-header-meta))))
-      stages
-      (propertize " → " 'font-lock-face 'forge-cp-header-meta))
+     (propertize "│  " 'font-lock-face 'forge-cp-tree-gutter)
+     (or repos-part "")
+     (propertize "Pipeline: " 'font-lock-face 'forge-cp-header-meta)
+     pipe-body
      "\n")))
 
 (defun forge-cp-ui--make-kpi-pill (label slice face)
@@ -1124,36 +1523,94 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
                 'help-echo (format "Filter board by %s (RET or click)" slice)
                 'keymap map)))
 
-(defun forge-cp-ui--insert-header (meta all-tickets visible-tickets)
-  "Insert top status banner and Mission Control KPI strip."
+(defun forge-cp-ui--make-repo-pill (summary)
+  "Create interactive repository summary pill for SUMMARY plist."
+  (let* ((repo (plist-get summary :repo))
+         (short (plist-get summary :short))
+         (attn (plist-get summary :attn))
+         (ready (plist-get summary :ready))
+         (active (plist-get summary :active))
+         (total (plist-get summary :total-crs))
+         (stories (plist-get summary :stories))
+         (active-p (and forge-cp-ui--repo-filter
+                        (forge-cp-ui--repo-matches-p repo forge-cp-ui--repo-filter)))
+         (repo-face (forge-cp-ui-repo-face repo))
+         (stat-str
+          (cond
+           ((> attn 0) (propertize (format " ⚠%d" attn)
+                                   'font-lock-face (if active-p 'forge-cp-kpi-active 'forge-cp-ci-fail)))
+           ((> ready 0) (propertize (format " ✓%d" ready)
+                                    'font-lock-face (if active-p 'forge-cp-kpi-active 'forge-cp-ci-pass)))
+           ((> active 0) (propertize (format " %d" active)
+                                     'font-lock-face (if active-p 'forge-cp-kpi-active 'forge-cp-header-meta)))
+           ((> total 0) (propertize (format " %d" total)
+                                    'font-lock-face (if active-p 'forge-cp-kpi-active 'forge-cp-dimmed)))
+           (t (propertize (format " %d" stories)
+                          'font-lock-face (if active-p 'forge-cp-kpi-active 'forge-cp-header-meta)))))
+         (pill-body
+          (concat (propertize "[● " 'font-lock-face (if active-p 'forge-cp-kpi-active repo-face))
+                  (propertize short 'font-lock-face (if active-p 'forge-cp-kpi-active repo-face))
+                  stat-str
+                  (propertize "]" 'font-lock-face (if active-p 'forge-cp-kpi-active repo-face))))
+         (map (make-sparse-keymap)))
+    (define-key map [mouse-1]
+                (lambda (ev)
+                  (interactive "e")
+                  (mouse-set-point ev)
+                  (forge-cp-ui-toggle-repo-filter repo)))
+    (add-text-properties
+     0 (length pill-body)
+     (list 'forge-cp-repo-filter repo
+           'mouse-face 'highlight
+           'help-echo (format "Filter board to %s (RET or click; %d active, %d attn, %d ready)"
+                              repo active attn ready)
+           'keymap map)
+     pill-body)
+    pill-body))
+
+(defun forge-cp-ui--insert-header (meta all-tickets visible-tickets &optional repo-groups)
+  "Insert top status banner, KPI strip, and interactive Repos summary strip."
   (let* ((project-title (or (plist-get meta :project-title) "Git Control Plane"))
          (syncing (plist-get meta :syncing))
          (last-sync (plist-get meta :last-sync))
          (notice (plist-get meta :notice))
          (err (plist-get meta :error))
          (kpis (forge-cp-ui--compute-kpis all-tickets))
+         (repo-summaries (forge-cp-ui--compute-repo-summaries all-tickets))
          (attn-n (plist-get kpis :attention))
          (ci-n (plist-get kpis :ci-fail))
          (ready-n (plist-get kpis :ready))
          (active-n (plist-get kpis :active))
-         (filter-name (pcase forge-cp-ui--active-filter
-                        ('attention "Attention")
-                        ('ci-fail "CI Fail")
-                        ('ready "Ready")
-                        ('active "Active")
-                        (_ "All")))
+         (group-by (forge-cp-ui--current-grouping))
+         (group-str (if (eq group-by 'repo) "Group: Repo" "Group: Story"))
+         (kpi-name (pcase forge-cp-ui--active-filter
+                     ('attention "Attention")
+                     ('ci-fail "CI Fail")
+                     ('ready "Ready")
+                     ('active "Active")
+                     (_ nil)))
+         (repo-name (when forge-cp-ui--repo-filter
+                      (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter)))
+         (filter-parts (delq nil (list kpi-name repo-name)))
+         (filter-name (if filter-parts (string-join filter-parts " · ") "All"))
+         (any-filter (or forge-cp-ui--active-filter forge-cp-ui--repo-filter))
          (sync-str (cond
                     (syncing (propertize "syncing…" 'font-lock-face 'forge-cp-ci-running))
                     (last-sync (propertize (format "synced %s" last-sync)
                                            'font-lock-face 'forge-cp-header-meta))
                     (t (propertize "not synced yet" 'font-lock-face 'forge-cp-header-meta))))
          (todo-str (if forge-cp-ui--include-todo "Todo: ON" "Todo: OFF"))
-         (story-count-str (if forge-cp-ui--active-filter
-                              (format "%d/%d stories" (length visible-tickets) (length all-tickets))
-                            (format "%d stories" (length all-tickets)))))
+         (count-str
+          (cond
+           ((eq group-by 'repo)
+            (format "%d repos" (length repo-groups)))
+           (any-filter
+            (format "%d/%d stories" (length visible-tickets) (length all-tickets)))
+           (t
+            (format "%d stories" (length all-tickets))))))
     (insert (propertize (format " %s" project-title) 'font-lock-face 'forge-cp-header-title)
             "  "
-            (propertize (format "[%s | %s]" story-count-str todo-str)
+            (propertize (format "[%s | %s | %s]" count-str todo-str group-str)
                         'font-lock-face 'forge-cp-header-meta)
             "  "
             sync-str
@@ -1182,10 +1639,14 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
             (forge-cp-ui--make-kpi-pill
              (format "Filter: %s" filter-name)
              'all
-             (if forge-cp-ui--active-filter 'forge-cp-notice 'forge-cp-header-meta))
+             (if any-filter 'forge-cp-notice 'forge-cp-header-meta))
             "\n")
+    (when repo-summaries
+      (insert (propertize " Repos: " 'font-lock-face 'forge-cp-header-meta)
+              (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
+              "\n"))
     (insert (propertize
-             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [t] term  [a] agent  [A] agy  [c] issue  [m] magit  [d] diff  [l] log  [!] attn  [/] filter  [w] wt  [f] todo  [gr] sync  [?] help\n"
+             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -1271,9 +1732,42 @@ worktree dirty/timestamp/diffstat changes."
     ('renamed (propertize "R" 'font-lock-face 'forge-cp-ci-running))
     (_        (propertize "M" 'font-lock-face 'forge-cp-ticket-status-active))))
 
-(defun forge-cp-ui--insert-file-section (fc)
+(defun forge-cp-ui--compute-column-widths (tickets group-by)
+  "Compute adaptive column widths plist for TICKETS under GROUP-BY mode."
+  (let* ((win (get-buffer-window (current-buffer)))
+         (win-w (if (window-live-p win) (window-body-width win) 128))
+         (max-repo 8)
+         (max-story 8))
+    (dolist (tkt tickets)
+      (when-let* ((sid (forge-cp-ticket-short-id tkt)))
+        (setq max-story (max max-story (string-width sid))))
+      (dolist (cr (forge-cp-ticket-crs tkt))
+        (let ((rs (forge-cp-ui--repo-short-name (forge-cp-cr-repo cr))))
+          (setq max-repo (max max-repo (string-width rs))))))
+    (let* ((repo-w (min 18 max-repo))
+           (story-w (min 18 max-story))
+           (ref-w 5)
+           (fixed-left (+ 6 10 2
+                          (if (eq group-by 'repo)
+                              (+ ref-w 2 story-w 2)
+                            (+ repo-w 1 ref-w 2))))
+           (reserved-right 34)
+           (auto-title (max 22 (min 44 (- win-w fixed-left reserved-right))))
+           (title-w (if (and (integerp forge-cp-title-max-width)
+                             (>= forge-cp-title-max-width 12))
+                        forge-cp-title-max-width
+                      auto-title)))
+      (list :win-w win-w
+            :wide-p (>= win-w 130)
+            :repo-w repo-w
+            :ref-w ref-w
+            :story-w story-w
+            :title-w title-w))))
+
+(defun forge-cp-ui--insert-file-section (fc &optional indent)
   "Insert a `forge-cp-file-section' row for `forge-cp-file-change' FC."
-  (let* ((st-ch (forge-cp-ui--format-file-status-char (forge-cp-file-change-status fc)))
+  (let* ((pad (or indent "      "))
+         (st-ch (forge-cp-ui--format-file-status-char (forge-cp-file-change-status fc)))
          (path (or (forge-cp-file-change-path fc) ""))
          (old-path (forge-cp-file-change-old-path fc))
          (adds (or (forge-cp-file-change-additions fc) 0))
@@ -1283,10 +1777,10 @@ worktree dirty/timestamp/diffstat changes."
                         (format "%s → %s" old-path path)
                       path)))
     (magit-insert-section (forge-cp-file-section fc)
-      (insert "      "
+      (insert pad
               st-ch
               " "
-              (format "%-34s" (truncate-string-to-width disp-path 34 nil nil "…"))
+              (forge-cp-ui--pad-right disp-path 34)
               (if dirty-p
                   (concat " " (propertize "*" 'font-lock-face 'forge-cp-local-dirty) " ")
                 "   ")
@@ -1296,15 +1790,16 @@ worktree dirty/timestamp/diffstat changes."
               (forge-cp-ui--format-diffbar adds dels 5)
               "\n"))))
 
-(defun forge-cp-ui--insert-commit-section (commit)
+(defun forge-cp-ui--insert-commit-section (commit &optional indent)
   "Insert a `forge-cp-commit-section' row for `forge-cp-commit' COMMIT."
-  (let* ((short (or (forge-cp-commit-short-sha commit)
+  (let* ((pad (or indent "      "))
+         (short (or (forge-cp-commit-short-sha commit)
                     (truncate-string-to-width (or (forge-cp-commit-sha commit) "") 7)))
          (age (or (forge-cp-format-relative-age (forge-cp-commit-timestamp commit)) ""))
          (subj (or (forge-cp-commit-subject commit) ""))
          (author (forge-cp-commit-author commit)))
     (magit-insert-section (forge-cp-commit-section commit)
-      (insert "      "
+      (insert pad
               (propertize (format "%-8s" short) 'font-lock-face 'forge-cp-branch)
               " "
               (propertize (format "%-4s" age) 'font-lock-face 'forge-cp-header-meta)
@@ -1315,48 +1810,131 @@ worktree dirty/timestamp/diffstat changes."
                 "")
               "\n"))))
 
-(defun forge-cp-ui--insert-cr-section (cr)
-  "Insert a `forge-cp-cr-section' for CR, with Checks, Files, and Commits."
-  (let* ((checks (forge-cp-cr-checks cr))
-         (repo-short (file-name-nondirectory (or (forge-cp-cr-repo cr) "")))
-         (ref-str (if (forge-cp-cr-number cr)
-                      (format "%s#%d" repo-short (forge-cp-cr-number cr))
-                    (format "%s:local" repo-short)))
-         (status-pill (forge-cp-ui--format-cr-status (forge-cp-cr-status cr)))
-         (ci-badge (forge-cp-ui--format-ci (forge-cp-cr-ci-status cr)))
-         (diff-str (forge-cp-ui--format-diffstat cr))
-         (age-str (forge-cp-ui--format-freshness cr))
-         (review-str (forge-cp-ui--format-review-conflict cr))
+(defun forge-cp-ui--insert-cr-body-meta (cr body-pad title-truncated-p)
+  "Insert compact unfolded metadata bar for CR prefixed by BODY-PAD."
+  (let* ((title (or (forge-cp-cr-title cr) ""))
+         (branch (forge-cp-cr-branch cr))
+         (base (forge-cp-cr-base-branch cr))
+         (wt (forge-cp-cr-worktree cr))
+         (wt-path (and wt (forge-cp-worktree-path wt)))
+         (parts nil))
+    (when (and title-truncated-p (not (string-empty-p title)))
+      (insert body-pad
+              (propertize "Title: " 'font-lock-face 'forge-cp-header-meta)
+              title
+              "\n"))
+    (when (and branch (not (string-empty-p branch)))
+      (push (concat (propertize "Branch: " 'font-lock-face 'forge-cp-header-meta)
+                    (propertize branch 'font-lock-face 'forge-cp-branch)
+                    (if (and base (not (string-empty-p base)))
+                        (concat (propertize " → " 'font-lock-face 'forge-cp-header-meta)
+                                (propertize base 'font-lock-face 'forge-cp-branch))
+                      ""))
+            parts))
+    (when (and wt-path (not (string-empty-p wt-path)))
+      (push (concat (propertize "Worktree: " 'font-lock-face 'forge-cp-header-meta)
+                    (propertize (abbreviate-file-name wt-path)
+                                'font-lock-face 'forge-cp-header-meta))
+            parts))
+    (when parts
+      (insert body-pad
+              (mapconcat #'identity (nreverse parts)
+                         (propertize "  ·  " 'font-lock-face 'forge-cp-header-meta))
+              "\n"))))
+
+(defun forge-cp-ui--insert-cr-section (cr &optional opts)
+  "Insert a `forge-cp-cr-section' for CR, with Checks, Files, and Commits.
+Optional OPTS plist supports `:last-p', `:cols', `:mode' (`'story' or `'repo'),
+and `:parent-ticket'."
+  (let* ((last-p (plist-get opts :last-p))
+         (mode (or (plist-get opts :mode) 'story))
+         (parent-tkt (plist-get opts :parent-ticket))
+         (cols (or (plist-get opts :cols)
+                   (list :wide-p t :repo-w 14 :ref-w 5 :story-w 14 :title-w 36)))
+         (repo-w (plist-get cols :repo-w))
+         (ref-w (plist-get cols :ref-w))
+         (story-w (plist-get cols :story-w))
+         (title-w (plist-get cols :title-w))
+         (wide-p (plist-get cols :wide-p))
+         (checks (forge-cp-cr-checks cr))
+         (repo (forge-cp-cr-repo cr))
+         (repo-short (forge-cp-ui--repo-short-name repo))
+         (repo-face (forge-cp-ui-repo-face repo))
+         (act (forge-cp-ui--cr-next-action cr))
+         (dimmed (plist-get act :terminal))
+         (action-pill (forge-cp-ui--format-action-pill cr))
+         (ref-raw (if (forge-cp-cr-number cr)
+                      (format "#%d" (forge-cp-cr-number cr))
+                    ":loc"))
+         (ref-padded (forge-cp-ui--pad-right ref-raw ref-w))
+         (id-col
+          (if (eq mode 'repo)
+              (let* ((sid (or (and parent-tkt (forge-cp-ticket-short-id parent-tkt))
+                              (forge-cp-ticket-short-id-from-id (forge-cp-cr-ticket-id cr))
+                              "UNLINKED"))
+                     (sid-padded (forge-cp-ui--pad-right sid story-w)))
+                (concat
+                 (propertize ref-padded 'font-lock-face (if dimmed 'forge-cp-dimmed 'bold))
+                 "  "
+                 (propertize sid-padded
+                             'font-lock-face
+                             (if dimmed 'forge-cp-dimmed 'forge-cp-header-meta))))
+            (let ((repo-padded (forge-cp-ui--pad-right repo-short repo-w)))
+              (concat
+               (propertize repo-padded 'font-lock-face (if dimmed 'forge-cp-dimmed repo-face))
+               " "
+               (propertize ref-padded 'font-lock-face (if dimmed 'forge-cp-dimmed 'bold))))))
+         (title-raw (or (forge-cp-cr-title cr) ""))
+         (title-truncated-p (> (string-width title-raw) title-w))
+         (title-cell (propertize (forge-cp-ui--pad-right title-raw title-w)
+                                 'font-lock-face (if dimmed 'forge-cp-dimmed 'default)))
+         (state-ci (forge-cp-ui--format-cr-state-ci cr dimmed))
+         (diff-str (forge-cp-ui--format-diffstat-compact cr dimmed wide-p))
+         (age-raw (forge-cp-ui--format-freshness cr))
+         (age-str (if (and dimmed (not (string-empty-p age-raw)))
+                      (propertize (substring-no-properties age-raw)
+                                  'font-lock-face 'forge-cp-dimmed)
+                    age-raw))
+         (review-str (if dimmed "" (forge-cp-ui--format-review-conflict cr)))
          (wt-str (forge-cp-ui--format-worktree-tags cr))
-         (branch-str (when (forge-cp-cr-branch cr)
-                       (propertize (forge-cp-cr-branch cr)
-                                   'font-lock-face 'forge-cp-branch)))
-         (title-str (or (forge-cp-cr-title cr) ""))
+         (connector (propertize (if last-p "│  └─ " "│  ├─ ")
+                                'font-lock-face 'forge-cp-tree-gutter))
+         (body-pad (propertize (if last-p "│     " "│  │  ")
+                               'font-lock-face 'forge-cp-tree-gutter))
+         (sub-pad (concat body-pad "  "))
          (ident (forge-cp-ui-cr-ident cr))
          (cached-details (forge-cp-ui--get-cached-cr-details cr))
          (loading-p (gethash ident forge-cp-ui--detail-in-flight))
-         (heading (concat
-                   "  " status-pill "  " ci-badge "  "
-                   (propertize (format "%-22s" ref-str) 'font-lock-face 'bold)
-                   " " title-str
-                   (if (and branch-str (not (equal title-str (forge-cp-cr-branch cr))))
-                       (concat "  (" branch-str ")")
-                     "")
+         (tooltip (format "%s %s\nAction: %s\nBranch: %s\nTitle: %s"
+                          (or repo "")
+                          ref-raw
+                          (plist-get act :label)
+                          (or (forge-cp-cr-branch cr) "(none)")
+                          title-raw))
+         (heading
+          (propertize
+           (concat connector
+                   action-pill "  "
+                   id-col "  "
+                   title-cell "  "
+                   state-ci
                    (if (string-empty-p diff-str) "" (concat "  " diff-str))
                    (if (string-empty-p age-str) "" (concat "  " age-str))
                    (if (string-empty-p review-str) "" (concat "  " review-str))
-                   (if (string-empty-p wt-str) "" (concat "  " wt-str)))))
+                   (if (string-empty-p wt-str) "" (concat "  " wt-str)))
+           'help-echo tooltip)))
     (magit-insert-section (forge-cp-cr-section cr t)
       (magit-insert-heading heading)
+      (forge-cp-ui--insert-cr-body-meta cr body-pad title-truncated-p)
       (when checks
         (magit-insert-section (forge-cp-checks-group-section "checks" nil)
           (magit-insert-heading
-            (concat "    "
+            (concat body-pad
                     (propertize (format "Checks (%d)" (length checks))
                                 'font-lock-face 'forge-cp-header-meta)))
           (dolist (chk checks)
             (magit-insert-section (forge-cp-check-section chk)
-              (insert "      "
+              (insert sub-pad
                       (forge-cp-ui--format-check-status (forge-cp-check-status chk))
                       "  "
                       (or (forge-cp-check-name chk) "check")
@@ -1367,38 +1945,47 @@ worktree dirty/timestamp/diffstat changes."
               (commits (plist-get cached-details :commits)))
           (magit-insert-section (forge-cp-files-group-section "files" nil)
             (magit-insert-heading
-              (concat "    "
+              (concat body-pad
                       (propertize (format "Files (%d)" (length files))
                                   'font-lock-face 'forge-cp-header-meta)))
             (if files
                 (dolist (fc files)
-                  (forge-cp-ui--insert-file-section fc))
-              (insert (propertize "      (no changed files)\n"
+                  (forge-cp-ui--insert-file-section fc sub-pad))
+              (insert sub-pad
+                      (propertize "(no changed files)\n"
                                   'font-lock-face 'forge-cp-header-meta))))
           (magit-insert-section (forge-cp-commits-group-section "commits" nil)
             (magit-insert-heading
-              (concat "    "
+              (concat body-pad
                       (propertize (format "Commits (%d)" (length commits))
                                   'font-lock-face 'forge-cp-header-meta)))
             (if commits
                 (dolist (cm commits)
-                  (forge-cp-ui--insert-commit-section cm))
-              (insert (propertize "      (no commits ahead of merge-base)\n"
+                  (forge-cp-ui--insert-commit-section cm sub-pad))
+              (insert sub-pad
+                      (propertize "(no commits ahead of merge-base)\n"
                                   'font-lock-face 'forge-cp-header-meta))))))
        (loading-p
-        (insert (propertize "    Loading changed files & commits…\n"
+        (insert body-pad
+                (propertize "Loading changed files & commits…\n"
                             'font-lock-face 'forge-cp-ci-running)))
        (t
-        (insert (propertize "    Press TAB to load changed files & commits…\n"
+        (insert body-pad
+                (propertize "Press TAB to load changed files & commits…\n"
                             'font-lock-face 'forge-cp-header-meta)))))))
 
-(defun forge-cp-ui--insert-ticket-section (ticket)
-  "Insert a `forge-cp-ticket-section' for TICKET and its CRs."
+(defun forge-cp-ui--insert-ticket-section (ticket &optional cols)
+  "Insert a `forge-cp-ticket-section' card for TICKET and its CRs."
   (let* ((status (or (forge-cp-ticket-board-status ticket) "Active"))
          (is-todo (string= (downcase (string-trim status)) "todo"))
          (status-face (if is-todo
                           'forge-cp-ticket-status-todo
                         'forge-cp-ticket-status-active))
+         (banner-face (if is-todo
+                          'forge-cp-story-header-todo
+                        'forge-cp-story-header))
+         (repo (forge-cp-ticket-repo ticket))
+         (repo-face (if is-todo 'forge-cp-ticket-status-todo (forge-cp-ui-repo-face repo)))
          (crs (forge-cp-ticket-crs ticket))
          (rollup (forge-cp-ticket-rollup ticket))
          (stage-bar (forge-cp-ui--format-story-stage-bar crs rollup))
@@ -1420,31 +2007,226 @@ worktree dirty/timestamp/diffstat changes."
                      ""))
          (attn-count (cl-count-if #'forge-cp-ui--cr-attention-reason crs))
          (attn-str (if (> attn-count 0)
-                       (propertize (format "⚠%d" attn-count) 'font-lock-face 'forge-cp-ci-running)
+                       (propertize (format "⚠ %d" attn-count) 'font-lock-face 'forge-cp-ci-running)
                      ""))
-         (heading (concat
-                   (propertize (format "[%s]" status) 'font-lock-face status-face)
-                   " "
-                   (propertize (or (forge-cp-ticket-short-id ticket) "UNLINKED")
-                               'font-lock-face 'forge-cp-ticket-id)
-                   "  "
-                   (or (forge-cp-ticket-title ticket) "")
-                   (propertize (format " (%d)" (length crs))
-                               'font-lock-face 'forge-cp-header-meta)
-                   (if (string-empty-p stage-bar) "" (concat "   " stage-bar))
-                   (if (string-empty-p chk-str) "" (concat "  " chk-str))
-                   (if (string-empty-p diff-str) "" (concat "  " diff-str))
-                   (if (string-empty-p attn-str) "" (concat "  " attn-str)))))
+         (short-id (or (forge-cp-ticket-short-id ticket) "UNLINKED"))
+         (title-face (if is-todo 'forge-cp-ticket-status-todo 'bold))
+         (raw-heading
+          (concat
+           (propertize "▎ " 'font-lock-face repo-face)
+           (propertize (format "[%s]" status) 'font-lock-face status-face)
+           "  "
+           (propertize short-id 'font-lock-face repo-face)
+           "  "
+           (propertize (or (forge-cp-ticket-title ticket) "") 'font-lock-face title-face)
+           (propertize (format " (%d)" (length crs))
+                       'font-lock-face 'forge-cp-header-meta)
+           (if (string-empty-p stage-bar) "" (concat "   " stage-bar))
+           (if (string-empty-p chk-str) "" (concat "  " chk-str))
+           (if (string-empty-p diff-str) "" (concat "  " diff-str))
+           (if (string-empty-p attn-str) "" (concat "  " attn-str))))
+         (heading (forge-cp-ui--apply-banner-face raw-heading banner-face))
+         (cr-cols (or cols (forge-cp-ui--compute-column-widths (list ticket) 'story))))
     (magit-insert-section (forge-cp-ticket-section ticket is-todo)
       (magit-insert-heading heading)
       (if crs
-          (progn
-            (insert (forge-cp-ui--format-story-pipeline-line rollup))
+          (let ((total-crs (length crs))
+                (idx 0))
+            (insert (forge-cp-ui--format-story-subline ticket rollup))
             (dolist (cr crs)
-              (forge-cp-ui--insert-cr-section cr)))
-        (insert (propertize "  (no pull requests or local branches yet — press `w' to create worktree)\n"
+              (setq idx (1+ idx))
+              (forge-cp-ui--insert-cr-section
+               cr
+               (list :last-p (= idx total-crs)
+                     :cols cr-cols
+                     :mode 'story
+                     :parent-ticket ticket))))
+        (insert (propertize "│  " 'font-lock-face 'forge-cp-tree-gutter)
+                (propertize "(no pull requests or local branches yet — press `w' to create worktree)\n"
                             'font-lock-face 'forge-cp-header-meta)))
       (insert "\n"))))
+
+(defun forge-cp-ui--build-repo-groups (tickets)
+  "Group CRs and CR-less stories in TICKETS by repository.
+Returns a sorted list of plists with keys `:repo', `:short', `:items'
+(alist of `(CR . PARENT-TICKET)'), `:empty-tickets', `:attn', `:ready',
+`:active', `:open', `:draft', `:local', `:merged', `:additions', `:deletions'."
+  (let ((by-repo (make-hash-table :test 'equal))
+        (groups nil))
+    (cl-flet ((ensure-group (repo)
+                (let ((key (if (and (stringp repo) (not (string-empty-p repo)))
+                               repo
+                             "UNLINKED")))
+                  (or (gethash key by-repo)
+                      (let ((g (list :repo key
+                                     :short (if (equal key "UNLINKED")
+                                                "UNLINKED"
+                                              (forge-cp-ui--repo-short-name key))
+                                     :items nil
+                                     :empty-tickets nil
+                                     :attn 0
+                                     :ready 0
+                                     :active 0
+                                     :open 0
+                                     :draft 0
+                                     :local 0
+                                     :merged 0
+                                     :additions 0
+                                     :deletions 0)))
+                        (puthash key g by-repo)
+                        g)))))
+      (dolist (tkt tickets)
+        (let ((crs (forge-cp-ticket-crs tkt)))
+          (if crs
+              (dolist (cr crs)
+                (let ((g (ensure-group (forge-cp-cr-repo cr))))
+                  (plist-put g :items (cons (cons cr tkt) (plist-get g :items)))
+                  (when (forge-cp-ui--cr-attention-reason cr)
+                    (plist-put g :attn (1+ (plist-get g :attn))))
+                  (when (forge-cp-ui--cr-ready-p cr)
+                    (plist-put g :ready (1+ (plist-get g :ready))))
+                  (pcase (forge-cp-cr-status cr)
+                    ('open (plist-put g :open (1+ (plist-get g :open)))
+                           (plist-put g :active (1+ (plist-get g :active))))
+                    ('draft (plist-put g :draft (1+ (plist-get g :draft)))
+                            (plist-put g :active (1+ (plist-get g :active))))
+                    ('not-opened (plist-put g :local (1+ (plist-get g :local)))
+                                 (plist-put g :active (1+ (plist-get g :active))))
+                    ('merged (plist-put g :merged (1+ (plist-get g :merged)))))
+                  (unless (eq (forge-cp-cr-status cr) 'closed)
+                    (when-let* ((ds (forge-cp-cr-effective-diffstat cr)))
+                      (plist-put g :additions (+ (plist-get g :additions)
+                                                 (or (plist-get ds :additions) 0)))
+                      (plist-put g :deletions (+ (plist-get g :deletions)
+                                                 (or (plist-get ds :deletions) 0)))))))
+            (let ((g (ensure-group (forge-cp-ticket-repo tkt))))
+              (plist-put g :empty-tickets
+                         (cons tkt (plist-get g :empty-tickets))))))))
+    (maphash
+     (lambda (_k g)
+       ;; Sort items inside each repo by action priority asc, then status rank, then PR# desc.
+       (let ((sorted-items
+              (sort (nreverse (plist-get g :items))
+                    (lambda (a b)
+                      (let* ((ca (car a))
+                             (cb (car b))
+                             (pa (plist-get (forge-cp-ui--cr-next-action ca) :priority))
+                             (pb (plist-get (forge-cp-ui--cr-next-action cb) :priority)))
+                        (if (/= pa pb)
+                            (< pa pb)
+                          (let ((na (or (forge-cp-cr-number ca) 0))
+                                (nb (or (forge-cp-cr-number cb) 0)))
+                            (if (/= na nb)
+                                (> na nb)
+                              (string< (or (forge-cp-cr-branch ca) "")
+                                       (or (forge-cp-cr-branch cb) ""))))))))))
+         (plist-put g :items sorted-items)
+         (plist-put g :empty-tickets (nreverse (plist-get g :empty-tickets)))
+         (push g groups)))
+     by-repo)
+    (sort groups
+          (lambda (a b)
+            (let ((aa (plist-get a :attn))
+                  (ba (plist-get b :attn))
+                  (ac (plist-get a :active))
+                  (bc (plist-get b :active)))
+              (cond
+               ((/= aa ba) (> aa ba))
+               ((/= ac bc) (> ac bc))
+               (t (string< (plist-get a :short) (plist-get b :short)))))))))
+
+(defun forge-cp-ui--insert-repo-section (group cols)
+  "Insert a `forge-cp-repo-section' card for repository GROUP using COLS."
+  (let* ((repo (plist-get group :repo))
+         (short (plist-get group :short))
+         (repo-face (forge-cp-ui-repo-face repo))
+         (items (plist-get group :items))
+         (empty-tkts (plist-get group :empty-tickets))
+         (open-n (plist-get group :open))
+         (draft-n (plist-get group :draft))
+         (local-n (plist-get group :local))
+         (merged-n (plist-get group :merged))
+         (attn-n (plist-get group :attn))
+         (ready-n (plist-get group :ready))
+         (adds (plist-get group :additions))
+         (dels (plist-get group :deletions))
+         (meta-parts nil))
+    (when (> open-n 0)
+      (push (propertize (format "%d open" open-n) 'font-lock-face 'forge-cp-status-open) meta-parts))
+    (when (> draft-n 0)
+      (push (propertize (format "%d draft" draft-n) 'font-lock-face 'forge-cp-status-draft) meta-parts))
+    (when (> local-n 0)
+      (push (propertize (format "%d local" local-n) 'font-lock-face 'forge-cp-status-not-opened) meta-parts))
+    (when (> merged-n 0)
+      (push (propertize (format "%d merged" merged-n) 'font-lock-face 'forge-cp-status-merged) meta-parts))
+    (when (> (length empty-tkts) 0)
+      (push (propertize (format "%d planned" (length empty-tkts)) 'font-lock-face 'forge-cp-header-meta)
+            meta-parts))
+    (when (> attn-n 0)
+      (push (propertize (format "⚠ %d attn" attn-n) 'font-lock-face 'forge-cp-ci-running) meta-parts))
+    (when (> ready-n 0)
+      (push (propertize (format "✓ %d ready" ready-n) 'font-lock-face 'forge-cp-ci-pass) meta-parts))
+    (when (> (+ adds dels) 0)
+      (push (concat (propertize (format "+%d" adds) 'font-lock-face 'forge-cp-ci-pass)
+                    (propertize "/" 'font-lock-face 'forge-cp-header-meta)
+                    (propertize (format "-%d" dels) 'font-lock-face 'forge-cp-ci-fail))
+            meta-parts))
+    (let* ((raw-heading
+            (concat
+             (propertize "▎ " 'font-lock-face repo-face)
+             (propertize (forge-cp-ui--pad-right short 18) 'font-lock-face repo-face)
+             "  "
+             (mapconcat #'identity (nreverse meta-parts)
+                        (propertize "  ·  " 'font-lock-face 'forge-cp-header-meta))))
+           (heading (forge-cp-ui--apply-banner-face raw-heading 'forge-cp-story-header))
+           (total-rows (+ (length items) (length empty-tkts)))
+           (idx 0))
+      (magit-insert-section (forge-cp-repo-section group nil)
+        (magit-insert-heading heading)
+        (dolist (pair items)
+          (setq idx (1+ idx))
+          (forge-cp-ui--insert-cr-section
+           (car pair)
+           (list :last-p (= idx total-rows)
+                 :cols cols
+                 :mode 'repo
+                 :parent-ticket (cdr pair))))
+        (dolist (tkt empty-tkts)
+          (setq idx (1+ idx))
+          (let* ((is-last (= idx total-rows))
+                 (conn (propertize (if is-last "│  └─ " "│  ├─ ")
+                                   'font-lock-face 'forge-cp-tree-gutter))
+                 (status (or (forge-cp-ticket-board-status tkt) "Active"))
+                 (is-todo (string= (downcase (string-trim status)) "todo"))
+                 (sid (or (forge-cp-ticket-short-id tkt) "UNLINKED"))
+                 (title (or (forge-cp-ticket-title tkt) ""))
+                 (ref-w (plist-get cols :ref-w))
+                 (story-w (plist-get cols :story-w))
+                 (title-w (plist-get cols :title-w)))
+            (magit-insert-section (forge-cp-ticket-section tkt t)
+              (magit-insert-heading
+                (concat conn
+                        (propertize (forge-cp-ui--pad-right "○ NO PR" 10)
+                                    'font-lock-face 'forge-cp-action-muted)
+                        "  "
+                        (propertize (forge-cp-ui--pad-right "—" ref-w)
+                                    'font-lock-face 'forge-cp-dimmed)
+                        "  "
+                        (propertize (forge-cp-ui--pad-right sid story-w)
+                                    'font-lock-face 'forge-cp-ticket-id)
+                        "  "
+                        (propertize (forge-cp-ui--pad-right title title-w)
+                                    'font-lock-face (if is-todo 'forge-cp-dimmed 'default))
+                        "  "
+                        (propertize (format "[%s]" status)
+                                    'font-lock-face (if is-todo
+                                                        'forge-cp-ticket-status-todo
+                                                      'forge-cp-ticket-status-active))))
+              (insert (propertize (if is-last "│     " "│  │  ")
+                                  'font-lock-face 'forge-cp-tree-gutter)
+                      (propertize "(no pull requests or local branches yet — press `w' to create worktree)\n"
+                                  'font-lock-face 'forge-cp-header-meta)))))
+        (insert "\n")))))
 
 (defun forge-cp-ui--snapshot-visibility ()
   "Record current visibility of all sections in `magit-section-visibility-cache'."
@@ -1471,7 +2253,14 @@ Preserves section fold states and restores cursor position (including
                        (goto-char (min saved-pos (point-max)))
                        (line-number-at-pos)))
          (saved-starts (mapcar (lambda (w) (cons w (window-start w))) wins))
-         (visible-tickets (forge-cp-ui-filter-tickets tickets forge-cp-ui--active-filter)))
+         (group-by (forge-cp-ui--current-grouping))
+         (visible-tickets (forge-cp-ui-filter-tickets
+                           tickets
+                           forge-cp-ui--active-filter
+                           forge-cp-ui--repo-filter))
+         (repo-groups (when (eq group-by 'repo)
+                        (forge-cp-ui--build-repo-groups visible-tickets)))
+         (cols (forge-cp-ui--compute-column-widths visible-tickets group-by)))
     (forge-cp-ui--snapshot-visibility)
     (setq forge-cp-ui--tickets tickets)
     (when meta
@@ -1481,15 +2270,27 @@ Preserves section fold states and restores cursor position (including
     (setq-local magit-section-cache-visibility t)
     (erase-buffer)
     (magit-insert-section (forge-cp-root-section)
-      (forge-cp-ui--insert-header (or forge-cp-ui--meta meta) tickets visible-tickets)
+      (forge-cp-ui--insert-header (or forge-cp-ui--meta meta)
+                                  tickets
+                                  visible-tickets
+                                  repo-groups)
       (cond
+       ((and (eq group-by 'repo) repo-groups)
+        (dolist (grp repo-groups)
+          (forge-cp-ui--insert-repo-section grp cols)))
        (visible-tickets
         (dolist (tkt visible-tickets)
-          (forge-cp-ui--insert-ticket-section tkt)))
-       (forge-cp-ui--active-filter
+          (forge-cp-ui--insert-ticket-section tkt cols)))
+       ((or forge-cp-ui--active-filter forge-cp-ui--repo-filter)
         (insert (propertize
-                 (format " No items matching active filter `%s'. Press `/' to clear filter.\n"
-                         forge-cp-ui--active-filter)
+                 (format " No items matching active filter (%s). Press `/' or `R' to clear filter.\n"
+                         (string-join
+                          (delq nil
+                                (list (when forge-cp-ui--active-filter
+                                        (symbol-name forge-cp-ui--active-filter))
+                                      (when forge-cp-ui--repo-filter
+                                        (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter))))
+                          " · "))
                  'font-lock-face 'forge-cp-header-meta)))
        (t
         (insert (propertize
@@ -1533,10 +2334,24 @@ Preserves section fold states and restores cursor position (including
   (when-let* ((sec (forge-cp-ui--section-of-class 'forge-cp-cr-section)))
     (oref sec value)))
 
+(defun forge-cp-ui--find-ticket-for-cr (cr)
+  "Find parent `forge-cp-ticket' for CR in `forge-cp-ui--tickets', or nil."
+  (when-let* ((tid (and cr (forge-cp-cr-ticket-id cr))))
+    (cl-find tid forge-cp-ui--tickets
+             :key #'forge-cp-ticket-id
+             :test #'equal)))
+
 (defun forge-cp-ui--ticket-at-point ()
-  "Return `forge-cp-ticket' at point, or nil."
-  (when-let* ((sec (forge-cp-ui--section-of-class 'forge-cp-ticket-section)))
-    (oref sec value)))
+  "Return `forge-cp-ticket' at point (including parent Story in Repo view), or nil."
+  (or (when-let* ((sec (forge-cp-ui--section-of-class 'forge-cp-ticket-section)))
+        (oref sec value))
+      (when-let* ((cr (forge-cp-ui--cr-at-point)))
+        (forge-cp-ui--find-ticket-for-cr cr))))
+
+(defun forge-cp-ui--repo-at-point ()
+  "Return repository string for enclosing `forge-cp-repo-section' at point, or nil."
+  (when-let* ((sec (forge-cp-ui--section-of-class 'forge-cp-repo-section)))
+    (plist-get (oref sec value) :repo)))
 
 (defun forge-cp-ui--check-at-point ()
   "Return `forge-cp-check' at point, or nil."
@@ -1596,14 +2411,19 @@ Preserves section fold states and restores cursor position (including
         (forge-cp-ui--ensure-cr-details (oref sec value))))))
 
 (defun forge-cp-ui-toggle-kpi-slice (slice)
-  "Toggle or set Mission Control KPI filter SLICE and re-render."
+  "Toggle or set Mission Control KPI filter SLICE and re-render.
+Passing `'all' clears both the KPI filter and any active repository filter."
   (interactive
    (list (intern (completing-read
                   "Filter slice: "
                   '("all" "attention" "ci-fail" "ready" "active")
                   nil t))))
-  (when-let* ((buf (get-buffer forge-cp-buffer-name)))
+  (when-let* ((buf (or (and (derived-mode-p 'forge-control-plane-mode)
+                            (current-buffer))
+                       (get-buffer forge-cp-buffer-name))))
     (with-current-buffer buf
+      (when (or (null slice) (eq slice 'all))
+        (setq forge-cp-ui--repo-filter nil))
       (setq forge-cp-ui--active-filter
             (if (or (null slice)
                     (eq slice 'all)
@@ -1615,6 +2435,75 @@ Preserves section fold states and restores cursor position (including
                           forge-cp-ui--cached-worktrees)
       (message "forge-cp: filter → %s"
                (or forge-cp-ui--active-filter "all")))))
+
+(defun forge-cp-ui-toggle-repo-filter (repo)
+  "Toggle repository filter for REPO and re-render."
+  (interactive
+   (list (completing-read
+          "Filter repository: "
+          (cons "all"
+                (mapcar (lambda (s) (plist-get s :repo))
+                        (forge-cp-ui--compute-repo-summaries forge-cp-ui--tickets)))
+          nil t)))
+  (when-let* ((buf (or (and (derived-mode-p 'forge-control-plane-mode)
+                            (current-buffer))
+                       (get-buffer forge-cp-buffer-name))))
+    (with-current-buffer buf
+      (setq forge-cp-ui--repo-filter
+            (if (or (null repo)
+                    (equal repo "all")
+                    (string-empty-p repo)
+                    (and forge-cp-ui--repo-filter
+                         (forge-cp-ui--repo-matches-p repo forge-cp-ui--repo-filter)))
+                nil
+              repo))
+      (forge-cp-ui-render forge-cp-ui--tickets
+                          forge-cp-ui--meta
+                          forge-cp-ui--cached-worktrees)
+      (message "forge-cp: repo filter → %s"
+               (or (and forge-cp-ui--repo-filter
+                        (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter))
+                   "all")))))
+
+(defun forge-cp-ui-filter-repo ()
+  "Prompt to filter `*forge-control-plane*' to a single repository (or all)."
+  (interactive)
+  (let* ((summaries (forge-cp-ui--compute-repo-summaries forge-cp-ui--tickets))
+         (choices (cons (cons "all (show every repository)" nil)
+                        (mapcar (lambda (s)
+                                  (let ((r (plist-get s :repo))
+                                        (attn (plist-get s :attn))
+                                        (act (plist-get s :active)))
+                                    (cons (format "%s (%d active%s)"
+                                                  r act
+                                                  (if (> attn 0)
+                                                      (format ", %d attn" attn)
+                                                    ""))
+                                          r)))
+                                summaries)))
+         (picked (completing-read
+                  (format "Filter repo [current: %s]: "
+                          (or (and forge-cp-ui--repo-filter
+                                   (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter))
+                              "all"))
+                  (mapcar #'car choices) nil t))
+         (repo (cdr (assoc picked choices))))
+    (setq forge-cp-ui--repo-filter repo)
+    (forge-cp-ui-render forge-cp-ui--tickets
+                        forge-cp-ui--meta
+                        forge-cp-ui--cached-worktrees)
+    (message "forge-cp: repo filter → %s"
+             (or (and repo (forge-cp-ui--repo-short-name repo)) "all"))))
+
+(defun forge-cp-ui-toggle-grouping ()
+  "Toggle board grouping between `'story' (Story cards) and `'repo' (Repo cards)."
+  (interactive)
+  (let ((next (if (eq (forge-cp-ui--current-grouping) 'repo) 'story 'repo)))
+    (setq forge-cp-ui--group-by next)
+    (forge-cp-ui-render forge-cp-ui--tickets
+                        forge-cp-ui--meta
+                        forge-cp-ui--cached-worktrees)
+    (message "forge-cp: grouping → %s" (if (eq next 'repo) "By Repo" "By Story"))))
 
 (defun forge-cp-ui-filter ()
   "Prompt for or clear the Mission Control KPI filter slice."
@@ -1629,6 +2518,8 @@ Preserves section fold states and restores cursor position (including
                           (or forge-cp-ui--active-filter "all"))
                   (mapcar #'car choices) nil t))
          (slice (cdr (assoc picked choices))))
+    (when (eq slice 'all)
+      (setq forge-cp-ui--repo-filter nil))
     (setq forge-cp-ui--active-filter (unless (eq slice 'all) slice))
     (forge-cp-ui-render forge-cp-ui--tickets
                         forge-cp-ui--meta
@@ -1797,12 +2688,15 @@ With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
     (user-error "Antigravity dispatch module not loaded")))
 
 (defun forge-cp-ui-ret ()
-  "Context-aware RET: KPI pill, file diff, commit, check, CR Magit, or fold."
+  "Context-aware RET: KPI/Repo pill, file diff, commit, check, CR Magit, or fold."
   (interactive)
-  (let ((kpi-slice (get-text-property (point) 'forge-cp-kpi-filter)))
+  (let ((kpi-slice (get-text-property (point) 'forge-cp-kpi-filter))
+        (repo-filter (get-text-property (point) 'forge-cp-repo-filter)))
     (cond
      (kpi-slice
       (forge-cp-ui-toggle-kpi-slice kpi-slice))
+     (repo-filter
+      (forge-cp-ui-toggle-repo-filter repo-filter))
      ((forge-cp-ui--file-at-point)
       (forge-cp-ui-diff-file-at-point))
      ((forge-cp-ui--commit-at-point)
@@ -1823,8 +2717,10 @@ With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
           (if (forge-cp-cr-url cr)
               (browse-url (forge-cp-cr-url cr))
             (forge-cp-ui-open-magit)))))
-     ((forge-cp-ui--ticket-at-point)
+     ((forge-cp-ui--section-of-class 'forge-cp-ticket-section)
       (magit-section-toggle (forge-cp-ui--section-of-class 'forge-cp-ticket-section)))
+     ((forge-cp-ui--section-of-class 'forge-cp-repo-section)
+      (magit-section-toggle (forge-cp-ui--section-of-class 'forge-cp-repo-section)))
      (t
       (message "Nothing actionable at point")))))
 
@@ -2372,7 +3268,7 @@ open issues across local repositories (or accepts `owner/repo#N')."
       (user-error "Inspector module not loaded"))))
 
 (defun forge-cp-ui--url-at-point ()
-  "Return GitHub URL for commit, check, PR, Story, or project header at point."
+  "Return GitHub URL for commit, check, PR, Story, Repo, or board at point."
   (or (when-let* ((cm (forge-cp-ui--commit-at-point)))
         (forge-cp-commit-url cm))
       (when-let* ((chk (forge-cp-ui--check-at-point)))
@@ -2381,6 +3277,9 @@ open issues across local repositories (or accepts `owner/repo#N')."
         (forge-cp-cr-url cr))
       (when-let* ((tkt (forge-cp-ui--ticket-at-point)))
         (forge-cp-ticket-url tkt))
+      (when-let* ((repo (forge-cp-ui--repo-at-point)))
+        (when (and (stringp repo) (string-match-p "/" repo))
+          (format "https://github.com/%s" repo)))
       (plist-get forge-cp-ui--meta :project-url)))
 
 (defun forge-cp-ui-browse ()
@@ -2474,6 +3373,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("RET" "Open diff / commit / Magit / URL"     forge-cp-ui-ret)
     ("o" "Open item / board in browser"           forge-cp-ui-browse)]
    ["View & Sync"
+    ("S" "Toggle Story / Repo grouping"           forge-cp-ui-toggle-grouping)
+    ("R" "Filter board by repository"             forge-cp-ui-filter-repo)
     ("/" "Filter board by KPI slice"              forge-cp-ui-filter)
     ("f" "Toggle Todo stories"                    forge-cp-ui-toggle-todo)
     ("g" "Refresh GitHub + git"                   forge-cp-ui-refresh)
@@ -2506,6 +3407,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "l")         #'forge-cp-ui-view-ci-logs)
     (define-key map (kbd "!")         #'forge-cp-ui-next-attention)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
+    (define-key map (kbd "R")         #'forge-cp-ui-filter-repo)
+    (define-key map (kbd "S")         #'forge-cp-ui-toggle-grouping)
     (define-key map (kbd "w")         #'forge-cp-ui-new-worktree)
     (define-key map (kbd "s")         #'forge-cp-ui-set-status)
     (define-key map (kbd "P")         #'forge-cp-ui-add-issue-to-project)
@@ -2549,6 +3452,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "l")         #'forge-cp-ui-view-ci-logs
       (kbd "!")         #'forge-cp-ui-next-attention
       (kbd "/")         #'forge-cp-ui-filter
+      (kbd "R")         #'forge-cp-ui-filter-repo
+      (kbd "S")         #'forge-cp-ui-toggle-grouping
       (kbd "w")         #'forge-cp-ui-new-worktree
       (kbd "s")         #'forge-cp-ui-set-status
       (kbd "P")         #'forge-cp-ui-add-issue-to-project
@@ -2570,6 +3475,7 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
   (setq-local truncate-lines t)
   (setq-local buffer-read-only t)
   (setq-local magit-section-cache-visibility t)
+  (setq-local forge-cp-ui--group-by forge-cp-default-grouping)
   ;; Clean mission-control chrome.
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1))

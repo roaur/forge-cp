@@ -2112,5 +2112,219 @@
       (forge-cp-inspect-toggle-checkbox)
       (should (string-match-p "☑ 2/2 tasks" (buffer-string))))))
 
+;;;; Legibility, Repo Color Coding, Action Pills & Repo Grouping
+
+(ert-deftest forge-cp-test-repo-face-deterministic-and-override ()
+  (let ((forge-cp-repo-face-alist nil))
+    (let ((f1 (forge-cp-ui-repo-face "roaur/forge-cp"))
+          (f2 (forge-cp-ui-repo-face "forge-cp"))
+          (f3 (forge-cp-ui-repo-face "roaur/forge-cp")))
+      (should (eq f1 f2))
+      (should (eq f1 f3))
+      (should (cl-find f1 forge-cp-ui--repo-palette)))
+    (should (eq (forge-cp-ui-repo-face nil) 'forge-cp-ticket-id))
+    (should (eq (forge-cp-ui-repo-face "UNLINKED") 'forge-cp-ticket-id)))
+  ;; Custom override supports both full owner/repo and short repo name.
+  (let ((forge-cp-repo-face-alist '(("roaur/homelab-infra" . forge-cp-repo-5)
+                                    ("forge-cp" . forge-cp-repo-0))))
+    (should (eq (forge-cp-ui-repo-face "roaur/homelab-infra") 'forge-cp-repo-5))
+    (should (eq (forge-cp-ui-repo-face "roaur/forge-cp") 'forge-cp-repo-0))))
+
+(ert-deftest forge-cp-test-cr-next-action-priority ()
+  (let* ((now (float (truncate (float-time))))
+         (wt-agy-wait (forge-cp-worktree-create
+                       :repo "roaur/app" :repo-root "/tmp/app"
+                       :branch "gh-1/a" :path "/tmp/wt/agy-wait"))
+         (wt-agy-run (forge-cp-worktree-create
+                      :repo "roaur/app" :repo-root "/tmp/app"
+                      :branch "gh-1/r" :path "/tmp/wt/agy-run"))
+         (wt-ahead (forge-cp-worktree-create
+                    :repo "roaur/app" :repo-root "/tmp/app"
+                    :branch "gh-1/ahead" :path "/tmp/wt/ahead"
+                    :dirty nil :ahead 2 :behind 0))
+         (wt-dirty (forge-cp-worktree-create
+                    :repo "roaur/app" :repo-root "/tmp/app"
+                    :branch "gh-1/dirty" :path "/tmp/wt/dirty"
+                    :dirty t :ahead 0 :behind 0))
+         (forge-cp-ui--agy-acked (make-hash-table :test 'equal))
+         (forge-cp-ui--agy-states
+          (list (cons (forge-cp-ui--normalize-path-key "/tmp/wt/agy-wait")
+                      (list :status 'waiting :conversation-id "c1" :updated-at now))
+                (cons (forge-cp-ui--normalize-path-key "/tmp/wt/agy-run")
+                      (list :status 'running :conversation-id "c2" :updated-at now))))
+         (cr-agy-wait (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 1
+                                          :status 'open :ci-status 'fail :worktree wt-agy-wait))
+         (cr-ci-fail  (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 2
+                                          :status 'open :ci-status 'fail :mergeable 'conflicting))
+         (cr-conflict (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 3
+                                          :status 'open :ci-status 'pass :mergeable 'conflicting))
+         (cr-changes  (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 4
+                                          :status 'open :ci-status 'pass :review-state "CHANGES_REQUESTED"))
+         (cr-unres    (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 5
+                                          :status 'open :ci-status 'pass :unresolved-comments 3))
+         (cr-agy-run  (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 6
+                                          :status 'not-opened :worktree wt-agy-run))
+         (cr-ready    (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 7
+                                          :status 'open :ci-status 'pass :mergeable 'mergeable
+                                          :review-state "APPROVED"))
+         (cr-ci-run   (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 8
+                                          :status 'open :ci-status 'running))
+         (cr-review   (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 9
+                                          :status 'open :ci-status 'pass :review-state "REVIEW_REQUIRED"))
+         (cr-open-pr  (forge-cp-cr-create :forge 'github :repo "roaur/app" :status 'not-opened
+                                          :branch "gh-1/ahead" :worktree wt-ahead))
+         (cr-dirty    (forge-cp-cr-create :forge 'github :repo "roaur/app" :status 'not-opened
+                                          :branch "gh-1/dirty" :worktree wt-dirty))
+         (cr-draft    (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 10
+                                          :status 'draft :ci-status 'none))
+         (cr-merged   (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 11
+                                          :status 'merged :ci-status 'fail))
+         (cr-closed   (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 12
+                                          :status 'closed :ci-status 'fail)))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-agy-wait) :label) "! AGY WAIT"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-ci-fail)  :label) "✗ FIX CI"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-conflict) :label) "⚠ CONFLICT"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-changes)  :label) "✎ CHANGES"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-unres)    :label) "⚠ 3 UNRES"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-agy-run)  :label) "● AGY RUN"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-ready)    :label) "✓ MERGE"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-ci-run)   :label) "● CI RUN"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-review)   :label) "◌ REVIEW"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-open-pr)  :label) "↑ OPEN PR"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-dirty)    :label) "✎ DIRTY"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-draft)    :label) "◐ DRAFT"))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-merged)   :label) "✓ MERGED"))
+    (should (eq (plist-get (forge-cp-ui--cr-next-action cr-merged) :terminal) t))
+    (should (equal (plist-get (forge-cp-ui--cr-next-action cr-closed)   :label) "✕ CLOSED"))
+    (should (eq (plist-get (forge-cp-ui--cr-next-action cr-closed) :terminal) t))
+    ;; Fixed display-width action pill is always 10 columns.
+    (should (= (string-width (forge-cp-ui--format-action-pill cr-ci-fail)) 10))
+    (should (= (string-width (forge-cp-ui--format-action-pill cr-ready)) 10))))
+
+(ert-deftest forge-cp-test-repo-summary-strip-and-composable-filters ()
+  (let* ((cr-ha (forge-cp-cr-create :forge 'github :ticket-id "roaur/ha-collector#1"
+                                    :repo "roaur/ha-collector" :number 10
+                                    :title "Fix default URL" :status 'open
+                                    :branch "gh-1/fix" :ci-status 'fail))
+         (cr-infra (forge-cp-cr-create :forge 'github :ticket-id "roaur/ha-collector#1"
+                                       :repo "roaur/homelab-infra" :number 20
+                                       :title "Provision collector" :status 'open
+                                       :branch "ha-collector-1/podman" :ci-status 'pass
+                                       :mergeable 'mergeable :review-state "APPROVED"))
+         (t1 (forge-cp-ticket-create :id "roaur/ha-collector#1" :short-id "ha-collector#1"
+                                     :repo "roaur/ha-collector" :number 1
+                                     :title "Collector default" :board-status "In Progress"
+                                     :crs (list cr-ha cr-infra)))
+         (t2 (forge-cp-ticket-create :id "roaur/wordstream#2" :short-id "wordstream#2"
+                                     :repo "roaur/wordstream" :number 2
+                                     :title "Planned story" :board-status "In Progress"
+                                     :crs nil))
+         (summaries (forge-cp-ui--compute-repo-summaries (list t1 t2))))
+    ;; Attention repo sorts first, followed by active ready repo, then planned-only repo.
+    (should (equal (mapcar (lambda (s) (plist-get s :short)) summaries)
+                   '("ha-collector" "homelab-infra" "wordstream")))
+    (should (= (plist-get (nth 0 summaries) :attn) 1))
+    (should (= (plist-get (nth 1 summaries) :ready) 1))
+    ;; Composable filtering: repo-only keeps CR-less stories in that repo too.
+    (let ((only-ws (forge-cp-ui-filter-tickets (list t1 t2) nil "roaur/wordstream"))
+          (only-infra (forge-cp-ui-filter-tickets (list t1 t2) nil "roaur/homelab-infra"))
+          (infra-ready (forge-cp-ui-filter-tickets (list t1 t2) 'ready "roaur/homelab-infra"))
+          (infra-fail (forge-cp-ui-filter-tickets (list t1 t2) 'ci-fail "roaur/homelab-infra")))
+      (should (equal (mapcar #'forge-cp-ticket-id only-ws) '("roaur/wordstream#2")))
+      (should (= (length (forge-cp-ticket-crs (car only-infra))) 1))
+      (should (equal (forge-cp-cr-repo (car (forge-cp-ticket-crs (car only-infra))))
+                     "roaur/homelab-infra"))
+      (should (= (length infra-ready) 1))
+      (should (null infra-fail)))
+    ;; Rendered Repos strip carries interactive `forge-cp-repo-filter' properties.
+    (with-temp-buffer
+      (forge-control-plane-mode)
+      (forge-cp-ui-render (list t1 t2) (list :project-title "Board") nil)
+      (let ((txt (buffer-string)))
+        (should (string-match-p "Repos: " txt))
+        (should (string-match-p "ha-collector ⚠1" txt))
+        (should (string-match-p "homelab-infra ✓1" txt)))
+      ;; Toggle repo filter on, then clear all via `forge-cp-ui-toggle-kpi-slice 'all'.
+      (forge-cp-ui-toggle-repo-filter "roaur/homelab-infra")
+      (should (equal forge-cp-ui--repo-filter "roaur/homelab-infra"))
+      (should (string-match-p "Filter: homelab-infra" (buffer-string)))
+      (forge-cp-ui-toggle-kpi-slice 'all)
+      (should (null forge-cp-ui--repo-filter))
+      (should (null forge-cp-ui--active-filter)))))
+
+(ert-deftest forge-cp-test-story-card-and-repo-grouping-toggle ()
+  (let* ((cr-ha (forge-cp-cr-create :forge 'github :ticket-id "roaur/ha-collector#1"
+                                    :repo "roaur/ha-collector" :number 10
+                                    :title "Fix default URL" :status 'open
+                                    :branch "gh-1/fix" :ci-status 'fail))
+         (cr-infra (forge-cp-cr-create :forge 'github :ticket-id "roaur/ha-collector#1"
+                                       :repo "roaur/homelab-infra" :number 20
+                                       :title "Provision collector" :status 'merged
+                                       :branch "ha-collector-1/podman" :ci-status 'pass))
+         (t1 (forge-cp-ticket-create :id "roaur/ha-collector#1" :short-id "ha-collector#1"
+                                     :repo "roaur/ha-collector" :number 1
+                                     :title "Collector default" :board-status "In Progress"
+                                     :crs (list cr-ha cr-infra)))
+         (t2 (forge-cp-ticket-create :id "roaur/wordstream#2" :short-id "wordstream#2"
+                                     :repo "roaur/wordstream" :number 2
+                                     :title "Planned story" :board-status "In Progress"
+                                     :crs nil))
+         (meta (list :project-title "Board" :last-sync "10:00:00")))
+    (with-temp-buffer
+      (forge-control-plane-mode)
+      (forge-cp-ui-render (list t1 t2) meta nil)
+      ;; Story view: concise non-zero Pipeline + multi-repo Repos sub-line + banner face.
+      (let* ((txt (buffer-string))
+             (first-tkt (car (oref magit-root-section children)))
+             (accent-face (get-text-property (oref first-tkt start) 'font-lock-face))
+             (nl-face (get-text-property (1- (oref first-tkt content)) 'font-lock-face)))
+        (should (string-match-p "Group: Story" txt))
+        (should (string-match-p "Repos: ha-collector, homelab-infra" txt))
+        (should (string-match-p "Pipeline: 1 Open → 1 Merged" txt))
+        (should-not (string-match-p "0 Draft" txt))
+        (should (string-match-p "✗ FIX CI" txt))
+        (should (string-match-p "✓ MERGED" txt))
+        (should (null (get-text-property (oref first-tkt start) 'face)))
+        (should (equal accent-face (list (forge-cp-ui-repo-face "roaur/ha-collector")
+                                         'forge-cp-story-header)))
+        (should (eq nl-face 'forge-cp-story-header)))
+      ;; Toggle to Repo grouping (`S'), verifying no collision with `s' (`set-status').
+      (should (eq (lookup-key forge-control-plane-mode-map (kbd "s"))
+                  #'forge-cp-ui-set-status))
+      (should (eq (lookup-key forge-control-plane-mode-map (kbd "S"))
+                  #'forge-cp-ui-toggle-grouping))
+      (should (eq (lookup-key forge-control-plane-mode-map (kbd "R"))
+                  #'forge-cp-ui-filter-repo))
+      (forge-cp-ui-toggle-grouping)
+      (should (eq (forge-cp-ui--current-grouping) 'repo))
+      (should (string-match-p "Group: Repo" (buffer-string)))
+      (let* ((repo-secs (oref magit-root-section children))
+             (first-repo (nth 0 repo-secs))
+             (second-repo (nth 1 repo-secs)))
+        (should (object-of-class-p first-repo 'forge-cp-repo-section))
+        ;; Attention repo (`ha-collector') sorts first.
+        (should (equal (plist-get (oref first-repo value) :repo) "roaur/ha-collector"))
+        ;; Pressing `o' on repo header resolves GitHub repo URL.
+        (goto-char (oref first-repo start))
+        (should (equal (forge-cp-ui--url-at-point) "https://github.com/roaur/ha-collector"))
+        ;; Point on a CR inside a Repo section still resolves its parent Story!
+        (let ((cr-sec (car (oref first-repo children))))
+          (should (object-of-class-p cr-sec 'forge-cp-cr-section))
+          (goto-char (oref cr-sec start))
+          (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point))
+                         "roaur/ha-collector#1")))
+        ;; Fold state & cursor identity survive re-render in Repo view.
+        (magit-section-hide second-repo)
+        (goto-char (oref first-repo start))
+        (let ((ident-before (magit-section-ident (magit-current-section))))
+          (forge-cp-ui-render (list t1 t2) meta nil)
+          (should (equal (magit-section-ident (magit-current-section)) ident-before))
+          (should (oref (nth 1 (oref magit-root-section children)) hidden))))
+      ;; Toggle back to Story grouping.
+      (forge-cp-ui-toggle-grouping)
+      (should (eq (forge-cp-ui--current-grouping) 'story))
+      (should (object-of-class-p (car (oref magit-root-section children))
+                                 'forge-cp-ticket-section)))))
+
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
