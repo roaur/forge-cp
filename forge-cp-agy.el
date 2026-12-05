@@ -544,8 +544,9 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
                                  "ok")
                                (if fallback-note (concat " — " fallback-note) ""))
                       (forge-cp-ui-poll-antigravity-states)
-                      (when (functionp forge-cp-ui-refresh-fn)
-                        (funcall forge-cp-ui-refresh-fn t))))))))))
+                      (unless (forge-cp-ui-maybe-auto-transition-ticket ticket)
+                        (when (functionp forge-cp-ui-refresh-fn)
+                          (funcall forge-cp-ui-refresh-fn t)))))))))))
       ;; 1. Optionally create managed worktree.
       (when need-wt-create
         (message "forge-cp: creating worktree %s in %s..." branch repo)

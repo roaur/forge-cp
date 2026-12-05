@@ -167,6 +167,14 @@ current workspace."
                  (string :tag "Workspace name"))
   :group 'forge-cp)
 
+(defcustom forge-cp-auto-transition-on-dispatch t
+  "When non-nil, move `Todo' Stories to `In Progress' on agent dispatch.
+Applies automatically when dispatching an Antigravity session (`A') or
+launching a fresh coding-agent terminal (`a') against a Story currently
+in the \"Todo\" Project v2 column."
+  :type 'boolean
+  :group 'forge-cp)
+
 ;;;; Data Structures
 
 (cl-defstruct (forge-cp-check (:constructor forge-cp-check-create))
@@ -262,7 +270,10 @@ current workspace."
   body              ; optional Issue Markdown body
   labels            ; list of label name strings
   (checklist-done 0)  ; integer completed Markdown task items
-  (checklist-total 0)) ; integer total Markdown task items
+  (checklist-total 0) ; integer total Markdown task items
+  node-id           ; optional Issue GraphQL node ID (e.g. "I_kwDO...")
+  project-item-id   ; optional ProjectV2Item GraphQL node ID (e.g. "PVTI_...")
+  state)            ; optional Issue state string ("OPEN" | "CLOSED" | nil)
 
 ;;;; Pure Helpers
 
@@ -427,6 +438,48 @@ Returns `(DONE . TOTAL)' integer pair."
             (unless (string= (match-string 1 line) " ")
               (setq done (1+ done))))))))
     (cons done total)))
+
+(defun forge-cp-toggle-markdown-checklist-item (body task-index)
+  "Toggle the 0-based TASK-INDEX Markdown task item in BODY outside fences.
+Preserves line endings, indentation, and bullet characters (`-', `*', `+').
+Returns `(NEW-BODY . NEW-CHECKED-P)', or nil if TASK-INDEX is out of range."
+  (when (and (stringp body)
+             (integerp task-index)
+             (>= task-index 0))
+    (let ((lines (split-string body "\n"))
+          (in-fence nil)
+          (idx 0)
+          (toggled nil)
+          (new-checked nil)
+          (out nil))
+      (dolist (raw-line lines)
+        (let* ((has-cr (string-suffix-p "\r" raw-line))
+               (line (if has-cr (substring raw-line 0 -1) raw-line)))
+          (cond
+           ((string-match-p "\\`[[:space:]]*\\(?:```\\|~~~\\)" line)
+            (setq in-fence (not in-fence))
+            (push raw-line out))
+           ((and (not in-fence)
+                 (string-match
+                  "\\`\\([[:space:]]*[-*+][[:space:]]+\\[\\)\\([ xX]\\)\\(\\]\\(?:[[:space:]]\\|\\'\\).*\\)\\'"
+                  line))
+            (if (= idx task-index)
+                (let* ((prefix (match-string 1 line))
+                       (mark (match-string 2 line))
+                       (suffix (match-string 3 line))
+                       (now-checked (string= mark " "))
+                       (new-mark (if now-checked "x" " "))
+                       (rebuilt (concat prefix new-mark suffix (if has-cr "\r" ""))))
+                  (setq toggled t
+                        new-checked now-checked)
+                  (push rebuilt out))
+              (push raw-line out))
+            (setq idx (1+ idx)))
+           (t
+            (push raw-line out)))))
+      (when toggled
+        (cons (mapconcat #'identity (nreverse out) "\n")
+              new-checked)))))
 
 (defun forge-cp-parse-timestamp (ts)
   "Normalize TS (number epoch or ISO-8601 string) to float epoch seconds, or nil."
@@ -633,7 +686,10 @@ stats."
          (body (and known (forge-cp-ticket-body known)))
          (labels (and known (forge-cp-ticket-labels known)))
          (chk-done (or (and known (forge-cp-ticket-checklist-done known)) 0))
-         (chk-total (or (and known (forge-cp-ticket-checklist-total known)) 0)))
+         (chk-total (or (and known (forge-cp-ticket-checklist-total known)) 0))
+         (node-id (and known (forge-cp-ticket-node-id known)))
+         (project-item-id (and known (forge-cp-ticket-project-item-id known)))
+         (state (and known (forge-cp-ticket-state known))))
     (forge-cp-ticket-create
      :id ticket-id
      :short-id short-id
@@ -646,7 +702,10 @@ stats."
      :body body
      :labels labels
      :checklist-done chk-done
-     :checklist-total chk-total)))
+     :checklist-total chk-total
+     :node-id node-id
+     :project-item-id project-item-id
+     :state state)))
 
 (defun forge-cp--sort-crs (crs)
   "Sort CRS by status (`open -> draft -> not-opened -> merged -> closed')."

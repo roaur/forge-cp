@@ -1580,5 +1580,401 @@
       (forge-cp-ui-quit)
       (should quit-called))))
 
+;;;; Phase 1a: Project v2 Write Mutations, Scope Handling & In-Place Issue Triage
+
+(ert-deftest forge-cp-test-project-v2-metadata-query-and-parsing ()
+  ;; Query requests Project v2 id, Status field options, item id, and Issue id.
+  (let ((q (forge-cp-github--build-graphql-query 2)))
+    (should (string-match-p "field(name: \"Status\")" q))
+    (should (string-match-p "ProjectV2SingleSelectField" q))
+    (should (string-match-p "options" q))
+    (should (string-match-p "optionId" q)))
+  (let* ((json
+          "{
+            \"data\": {
+              \"viewer\": {
+                \"login\": \"roaur\",
+                \"projectsV2\": {
+                  \"nodes\": [{
+                    \"id\": \"PVT_kwHO123\",
+                    \"number\": 1,
+                    \"title\": \"Roadmap\",
+                    \"closed\": false,
+                    \"url\": \"https://github.com/users/roaur/projects/1\",
+                    \"field\": {
+                      \"id\": \"PVTSSF_status\",
+                      \"name\": \"Status\",
+                      \"options\": [
+                        { \"id\": \"opt_todo\", \"name\": \"Todo\" },
+                        { \"id\": \"opt_ip\",   \"name\": \"In Progress\" },
+                        { \"id\": \"opt_done\", \"name\": \"Done\" }
+                      ]
+                    },
+                    \"items\": {
+                      \"nodes\": [{
+                        \"id\": \"PVTI_item1\",
+                        \"isArchived\": false,
+                        \"fieldValueByName\": { \"name\": \"Todo\", \"optionId\": \"opt_todo\" },
+                        \"content\": {
+                          \"__typename\": \"Issue\",
+                          \"id\": \"I_kwDOissue1\",
+                          \"number\": 1,
+                          \"title\": \"Phase 1a\",
+                          \"body\": \"- [ ] Task A\",
+                          \"url\": \"https://github.com/roaur/forge-cp/issues/1\",
+                          \"state\": \"OPEN\",
+                          \"labels\": { \"nodes\": [{ \"name\": \"enhancement\" }] },
+                          \"repository\": { \"nameWithOwner\": \"roaur/forge-cp\" },
+                          \"closedByPullRequestsReferences\": { \"nodes\": [] },
+                          \"timelineItems\": { \"nodes\": [] }
+                        }
+                      }]
+                    }
+                  }]
+                }
+              },
+              \"recentPRs\": {
+                \"nodes\": [{
+                  \"number\": 9,
+                  \"title\": \"Offboard PR\",
+                  \"url\": \"https://github.com/roaur/app/pull/9\",
+                  \"body\": \"Closes #5\",
+                  \"state\": \"OPEN\",
+                  \"isDraft\": false,
+                  \"mergeable\": \"MERGEABLE\",
+                  \"reviewDecision\": null,
+                  \"headRefName\": \"gh-5/work\",
+                  \"repository\": { \"nameWithOwner\": \"roaur/app\" },
+                  \"commits\": { \"nodes\": [] },
+                  \"closingIssuesReferences\": {
+                    \"nodes\": [{
+                      \"id\": \"I_kwDOoff5\",
+                      \"number\": 5,
+                      \"title\": \"Offboard issue\",
+                      \"body\": \"\",
+                      \"url\": \"https://github.com/roaur/app/issues/5\",
+                      \"state\": \"OPEN\",
+                      \"labels\": { \"nodes\": [] },
+                      \"repository\": { \"nameWithOwner\": \"roaur/app\" }
+                    }]
+                  }
+                }]
+              }
+            }
+          }")
+         (res (forge-cp-github-parse-response json))
+         (tkt (car (plist-get res :board-tickets)))
+         (off-tkt (car (plist-get res :issue-metadata))))
+    (should (null (plist-get res :error)))
+    (should (equal (plist-get res :project-id) "PVT_kwHO123"))
+    (should (equal (plist-get res :status-field-id) "PVTSSF_status"))
+    (should (equal (plist-get res :status-options)
+                   '(("Todo" . "opt_todo")
+                     ("In Progress" . "opt_ip")
+                     ("Done" . "opt_done"))))
+    (should (equal (forge-cp-ticket-project-item-id tkt) "PVTI_item1"))
+    (should (equal (forge-cp-ticket-node-id tkt) "I_kwDOissue1"))
+    (should (equal (forge-cp-ticket-state tkt) "OPEN"))
+    (should (equal (forge-cp-ticket-node-id off-tkt) "I_kwDOoff5"))
+    ;; Cache update preserves project metadata across transient GitHub errors.
+    (let* ((cache1 (forge-cp--update-cache-from-sync nil res nil "10:00:00"))
+           (cache2 (forge-cp--update-cache-from-sync
+                    cache1 (list :error "rate limit") nil "10:01:00")))
+      (should (equal (plist-get cache1 :project-id) "PVT_kwHO123"))
+      (should (equal (plist-get cache2 :project-id) "PVT_kwHO123"))
+      (should (equal (plist-get cache2 :status-field-id) "PVTSSF_status"))
+      (should (equal (plist-get cache2 :status-options)
+                     (plist-get res :status-options))))))
+
+(ert-deftest forge-cp-test-project-v2-mutation-payloads-and-cli-args ()
+  ;; addProjectV2ItemById JSON payload
+  (let* ((raw (forge-cp-github-build-add-project-item-payload "PVT_1" "I_99"))
+         (parsed (json-parse-string raw :object-type 'alist :array-type 'list))
+         (vars (alist-get 'variables parsed)))
+    (should (string-match-p "addProjectV2ItemById" (alist-get 'query parsed)))
+    (should (equal (alist-get 'projectId vars) "PVT_1"))
+    (should (equal (alist-get 'contentId vars) "I_99")))
+  ;; updateProjectV2ItemFieldValue JSON payload
+  (let* ((raw (forge-cp-github-build-update-status-payload
+               "PVT_1" "PVTI_2" "PVTSSF_3" "opt_ip"))
+         (parsed (json-parse-string raw :object-type 'alist :array-type 'list))
+         (vars (alist-get 'variables parsed)))
+    (should (string-match-p "updateProjectV2ItemFieldValue" (alist-get 'query parsed)))
+    (should (string-match-p "singleSelectOptionId" (alist-get 'query parsed)))
+    (should (equal (alist-get 'projectId vars) "PVT_1"))
+    (should (equal (alist-get 'itemId vars) "PVTI_2"))
+    (should (equal (alist-get 'fieldId vars) "PVTSSF_3"))
+    (should (equal (alist-get 'optionId vars) "opt_ip")))
+  ;; gh issue edit args
+  (should (equal (forge-cp-github-build-issue-edit-args
+                  "roaur/forge-cp" 1
+                  :title "Updated title"
+                  :body-stdin-p t
+                  :add-labels '("enhancement" "p1")
+                  :remove-labels '("wontfix"))
+                 '("issue" "edit" "1" "--repo" "roaur/forge-cp"
+                   "--title" "Updated title"
+                   "--body-file" "-"
+                   "--add-label" "enhancement" "--add-label" "p1"
+                   "--remove-label" "wontfix")))
+  ;; gh issue close / reopen args
+  (should (equal (forge-cp-github-build-issue-state-args "roaur/forge-cp" 1 'closed "completed")
+                 '("issue" "close" "1" "--repo" "roaur/forge-cp" "--reason" "completed")))
+  (should (equal (forge-cp-github-build-issue-state-args "roaur/forge-cp" 1 'open)
+                 '("issue" "reopen" "1" "--repo" "roaur/forge-cp"))))
+
+(ert-deftest forge-cp-test-project-scope-error-detection-and-notice ()
+  ;; GraphQL INSUFFICIENT_SCOPES error -> actionable gh auth refresh notice
+  (let* ((out "{\"errors\":[{\"type\":\"INSUFFICIENT_SCOPES\",\"message\":\"Your token has not been granted the required scopes (project).\"}]}")
+         (res (forge-cp-github-parse-mutation-response 1 out "")))
+    (should-not (plist-get res :ok))
+    (should (plist-get res :scope-error-p))
+    (should (string-match-p "gh auth refresh -s project" (plist-get res :error))))
+  ;; Stderr scope error fallback
+  (let ((res (forge-cp-github-parse-mutation-response
+              1 "" "gh: INSUFFICIENT_SCOPES: run gh auth refresh -s project")))
+    (should-not (plist-get res :ok))
+    (should (plist-get res :scope-error-p))
+    (should (string-match-p "gh auth refresh -s project" (plist-get res :error))))
+  ;; Non-scope GraphQL error
+  (let ((res (forge-cp-github-parse-mutation-response
+              1 "{\"errors\":[{\"type\":\"NOT_FOUND\",\"message\":\"Item not found\"}]}" "")))
+    (should-not (plist-get res :ok))
+    (should-not (plist-get res :scope-error-p))
+    (should (equal (plist-get res :error) "Item not found")))
+  ;; Transition reverts optimistic status and surfaces non-fatal notice on scope failure.
+  (let* ((notice-shown nil)
+         (patches nil)
+         (tkt (forge-cp-ticket-create :id "roaur/forge-cp#1" :short-id "forge-cp#1"
+                                      :repo "roaur/forge-cp" :number 1 :title "Phase 1a"
+                                      :board-status "Todo" :project-item-id "PVTI_1"
+                                      :node-id "I_1"))
+         (forge-cp-ui-project-meta-fn
+          (lambda () (list :project-id "PVT_1"
+                           :status-field-id "PVTSSF_1"
+                           :status-options '(("Todo" . "opt_todo")
+                                             ("In Progress" . "opt_ip")
+                                             ("Done" . "opt_done")))))
+         (forge-cp-ui-set-notice-fn (lambda (n) (setq notice-shown n)))
+         (forge-cp-ui-update-ticket-fn
+          (lambda (_tid patch &optional _fb) (push patch patches)))
+         (forge-cp-ui-refresh-fn nil)
+         (forge-cp-ui-update-project-status-fn
+          (lambda (_p _i _f _o cb)
+            (funcall cb (list :ok nil
+                              :error forge-cp-github--project-scope-notice
+                              :scope-error-p t)))))
+    (forge-cp-ui-transition-ticket-status tkt "In Progress")
+    (should (string-match-p "gh auth refresh -s project" notice-shown))
+    ;; First patch optimistic -> "In Progress", second patch rollback -> "Todo"
+    (should (= (length patches) 2))
+    (should (equal (plist-get (nth 1 patches) :board-status) "In Progress"))
+    (should (equal (plist-get (nth 0 patches) :board-status) "Todo"))))
+
+(ert-deftest forge-cp-test-project-v2-status-transitions-and-add-item ()
+  (let* ((events nil)
+         (forge-cp-ui-project-meta-fn
+          (lambda () (list :project-id "PVT_1"
+                           :status-field-id "PVTSSF_1"
+                           :status-options '(("Todo" . "opt_todo")
+                                             ("In Progress" . "opt_ip")
+                                             ("Done" . "opt_done")))))
+         (forge-cp-ui-update-ticket-fn nil)
+         (forge-cp-ui-refresh-fn nil)
+         (forge-cp-ui-fetch-issue-node-id-fn
+          (lambda (repo num cb)
+            (push (list :resolve-node repo num) events)
+            (funcall cb t "I_resolved")))
+         (forge-cp-ui-add-project-item-fn
+          (lambda (pid cid cb)
+            (push (list :add-item pid cid) events)
+            (funcall cb (list :ok t :item-id "PVTI_new" :error nil :scope-error-p nil))))
+         (forge-cp-ui-update-project-status-fn
+          (lambda (pid iid fid oid cb)
+            (push (list :update-status pid iid fid oid) events)
+            (funcall cb (list :ok t :error nil :scope-error-p nil)))))
+    ;; 1. On-board ticket updates directly without adding.
+    (let ((on-board (forge-cp-ticket-create :id "roaur/app#1" :short-id "app#1"
+                                            :repo "roaur/app" :number 1
+                                            :board-status "Todo"
+                                            :project-item-id "PVTI_existing"
+                                            :node-id "I_1")))
+      (forge-cp-ui-transition-ticket-status on-board "In Progress")
+      (should (equal (nreverse events)
+                     '((:update-status "PVT_1" "PVTI_existing" "PVTSSF_1" "opt_ip")))))
+    ;; 2. Off-board ticket without node-id resolves node-id -> adds item -> sets status.
+    (setq events nil)
+    (let ((off-board (forge-cp-ticket-create :id "roaur/app#2" :short-id "app#2"
+                                             :repo "roaur/app" :number 2
+                                             :board-status "Active"
+                                             :project-item-id nil
+                                             :node-id nil)))
+      (forge-cp-ui-transition-ticket-status off-board "Done")
+      (should (equal (nreverse events)
+                     '((:resolve-node "roaur/app" 2)
+                       (:add-item "PVT_1" "I_resolved")
+                       (:update-status "PVT_1" "PVTI_new" "PVTSSF_1" "opt_done")))))))
+
+(ert-deftest forge-cp-test-auto-transition-on-dispatch ()
+  (let* ((transitions nil)
+         (tkt-todo (forge-cp-ticket-create :id "roaur/app#7" :short-id "app#7"
+                                           :repo "roaur/app" :number 7 :title "Todo item"
+                                           :board-status "Todo" :project-item-id "PVTI_7"))
+         (tkt-ip (forge-cp-ticket-create :id "roaur/app#8" :short-id "app#8"
+                                         :repo "roaur/app" :number 8 :title "IP item"
+                                         :board-status "In Progress" :project-item-id "PVTI_8"))
+         (forge-cp-ui-project-meta-fn
+          (lambda () (list :project-id "PVT_1"
+                           :status-field-id "PVTSSF_1"
+                           :status-options '(("Todo" . "opt_todo")
+                                             ("In Progress" . "opt_ip")))))
+         (forge-cp-ui-update-ticket-fn nil)
+         (forge-cp-ui-refresh-fn nil)
+         (forge-cp-ui-update-project-status-fn
+          (lambda (_p iid _f oid cb)
+            (push (cons iid oid) transitions)
+            (funcall cb (list :ok t)))))
+    ;; Enabled: Todo transitions, In Progress does not.
+    (let ((forge-cp-auto-transition-on-dispatch t))
+      (should (forge-cp-ui-maybe-auto-transition-ticket tkt-todo))
+      (should-not (forge-cp-ui-maybe-auto-transition-ticket tkt-ip))
+      (should (equal transitions '(("PVTI_7" . "opt_ip")))))
+    ;; Disabled: does not transition.
+    (setq transitions nil)
+    (let ((forge-cp-auto-transition-on-dispatch nil))
+      (should-not (forge-cp-ui-maybe-auto-transition-ticket tkt-todo))
+      (should (null transitions)))
+    ;; End-to-end: Antigravity dispatch triggers Todo -> In Progress auto-transition.
+    (setq transitions nil)
+    (let* ((forge-cp-auto-transition-on-dispatch t)
+           (session (list :ticket tkt-todo
+                          :repo "roaur/app"
+                          :base-repo-path nil
+                          :existing-worktree-path nil
+                          :existing-branch nil
+                          :use-worktree nil
+                          :branch-slug "todo-item"
+                          :mode 'plan
+                          :model-label "Neon (High)"
+                          :include-comments nil
+                          :project-info nil))
+           (forge-cp-agy-dispatch-fn
+            (lambda (_payload cb)
+              (funcall cb t (list :conversation-id "conv-auto-1")))))
+      (forge-cp-agy--execute-dispatch session nil)
+      (should (equal transitions '(("PVTI_7" . "opt_ip")))))))
+
+(ert-deftest forge-cp-test-markdown-checklist-toggle-pure ()
+  (let ((body (concat "Overview\n"
+                      "- [ ] First task\n"
+                      "  * [X] Second task\n"
+                      "```markdown\n"
+                      "- [ ] Fenced example\n"
+                      "```\n"
+                      "~~~\n"
+                      "- [ ] Tilde fenced\n"
+                      "~~~\n"
+                      "+ [ ] Third task\n"
+                      "- [ ]\n")))
+    ;; Toggle index 0: unchecked -> checked
+    (let ((r0 (forge-cp-toggle-markdown-checklist-item body 0)))
+      (should (eq (cdr r0) t))
+      (should (string-match-p "- \\[x\\] First task" (car r0)))
+      ;; Fenced lines remain untouched
+      (should (string-match-p "```markdown\n- \\[ \\] Fenced example" (car r0))))
+    ;; Toggle index 1: uppercase [X] -> unchecked, preserving indent & bullet '*'
+    (let ((r1 (forge-cp-toggle-markdown-checklist-item body 1)))
+      (should (eq (cdr r1) nil))
+      (should (string-match-p "  \\* \\[ \\] Second task" (car r1))))
+    ;; Toggle index 2 skips both fenced blocks and flips '+ [ ] Third task'
+    (let ((r2 (forge-cp-toggle-markdown-checklist-item body 2)))
+      (should (eq (cdr r2) t))
+      (should (string-match-p "\\+ \\[x\\] Third task" (car r2))))
+    ;; Toggle index 3 handles bare '- [ ]' at EOL
+    (let ((r3 (forge-cp-toggle-markdown-checklist-item body 3)))
+      (should (eq (cdr r3) t))
+      (should (string-match-p "\n- \\[x\\]\n" (car r3))))
+    ;; Out-of-range returns nil
+    (should (null (forge-cp-toggle-markdown-checklist-item body 4)))
+    (should (null (forge-cp-toggle-markdown-checklist-item body -1))))
+  ;; Preserves CRLF line endings
+  (let ((crlf (forge-cp-toggle-markdown-checklist-item "- [ ] One\r\n- [x] Two\r\n" 0)))
+    (should (equal (car crlf) "- [x] One\r\n- [x] Two\r\n"))))
+
+(ert-deftest forge-cp-test-inspector-checklist-toggle-and-issue-triage ()
+  ;; Label diff helper
+  (should (equal (forge-cp-inspect-compute-label-diff
+                  '("bug" "backend" "old")
+                  '("backend" " enhancement " "bug" "enhancement"))
+                 '(:add-labels ("enhancement") :remove-labels ("old"))))
+  ;; Compose pre-populates initial-text for in-place issue body editing.
+  (let ((comp-buf nil))
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'forge-cp--display-in-right-pane)
+                     (lambda (b) (switch-to-buffer b) (selected-window))))
+            (forge-cp-inspect--open-compose "Edit Issue body" t #'ignore "## Existing\n- [ ] Item")
+            (setq comp-buf (get-buffer forge-cp-compose-buffer-name))
+            (should (buffer-live-p comp-buf))
+            (with-current-buffer comp-buf
+              (should (equal (buffer-string) "## Existing\n- [ ] Item"))
+              (should (= (point) (point-min))))))
+      (when (buffer-live-p comp-buf) (kill-buffer comp-buf))))
+  ;; Interactive checklist properties & toggling in *forge-cp-inspect*
+  (let* ((forge-cp-inspect--cache (make-hash-table :test 'equal))
+         (forge-cp-inspect--in-flight (make-hash-table :test 'equal))
+         (forge-cp-inspect--issue-edit-in-flight (make-hash-table :test 'equal))
+         (forge-cp-ui-update-ticket-fn nil)
+         (forge-cp-ui-refresh-fn nil)
+         (body "Plan\n- [x] Done step\n```md\n- [ ] Fenced\n```\n- [ ] Next step")
+         (tkt (forge-cp-ticket-create
+               :id "roaur/forge-cp#1" :short-id "forge-cp#1"
+               :repo "roaur/forge-cp" :number 1
+               :title "Phase 1a" :board-status "In Progress" :state "OPEN"
+               :body body :labels '("enhancement")
+               :checklist-done 1 :checklist-total 2))
+         (edited-calls nil)
+         (should-succeed t)
+         (forge-cp-inspect-edit-issue-fn
+          (lambda (repo num changes cb)
+            (push (list repo num changes) edited-calls)
+            (if should-succeed
+                (funcall cb t nil)
+              (funcall cb nil "network error")))))
+    (puthash (forge-cp-inspect--ticket-cache-key tkt)
+             (list :ok t :title "Phase 1a" :body body :state "OPEN"
+                   :labels '("enhancement")
+                   :comments (list (forge-cp-comment-create
+                                    :id "IC_1" :author "alice"
+                                    :body "- [ ] Comment task")))
+             forge-cp-inspect--cache)
+    (with-temp-buffer
+      (forge-cp-inspect-mode)
+      (setq forge-cp-inspect--target-kind 'ticket
+            forge-cp-inspect--target tkt)
+      (forge-cp-inspect--render-buffer (current-buffer))
+      ;; Fenced line and comment checkbox must NOT have interactive checklist index.
+      (goto-char (point-min))
+      (search-forward "Fenced")
+      (should (null (forge-cp-inspect--checklist-at-point)))
+      (goto-char (point-min))
+      (search-forward "Comment task")
+      (should (null (forge-cp-inspect--checklist-at-point)))
+      ;; Real task #1 ("Next step") has index 1 and toggles cleanly.
+      (goto-char (point-min))
+      (search-forward "Next step")
+      (should (equal (cdr (forge-cp-inspect--checklist-at-point)) 1))
+      (forge-cp-inspect-toggle-checkbox)
+      (should (= (length edited-calls) 1))
+      (should (string-match-p "- \\[x\\] Next step"
+                              (plist-get (nth 2 (car edited-calls)) :body)))
+      (should (string-match-p "☑ 2/2 tasks" (buffer-string)))
+      ;; Failed edit rolls back optimistic update.
+      (setq should-succeed nil)
+      (goto-char (point-min))
+      (search-forward "Next step")
+      (forge-cp-inspect-toggle-checkbox)
+      (should (string-match-p "☑ 2/2 tasks" (buffer-string))))))
+
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here

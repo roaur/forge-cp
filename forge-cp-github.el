@@ -58,19 +58,32 @@ fragment PRFields on PullRequest {
   "GraphQL PullRequest fragments (`PRStubFields' and full `PRFields').")
 
 (defconst forge-cp-github--project-fields
-  "number
+  "id
+number
 title
 closed
 url
+field(name: \"Status\") {
+  ... on ProjectV2SingleSelectField {
+    id
+    name
+    options {
+      id
+      name
+    }
+  }
+}
 items(first: 50) {
   nodes {
+    id
     isArchived
     fieldValueByName(name: \"Status\") {
-      ... on ProjectV2ItemFieldSingleSelectValue { name }
+      ... on ProjectV2ItemFieldSingleSelectValue { name optionId }
     }
     content {
       __typename
       ... on Issue {
+        id
         number
         title
         body
@@ -120,6 +133,7 @@ query ControlPlaneSync {
         ...PRFields
         closingIssuesReferences(first: 10) {
           nodes {
+            id
             number
             title
             body
@@ -274,13 +288,15 @@ Invokes CALLBACK with `(:exit-code INT :stdout STR :stderr STR :error STR)'."
                     (t 'none))))))
         (cons ci-status checks)))))
 
-(defun forge-cp-github--issue-node-to-ticket (issue-node &optional board-status)
+(defun forge-cp-github--issue-node-to-ticket (issue-node &optional board-status project-item-id)
   "Convert a GraphQL Issue ISSUE-NODE to a `forge-cp-ticket'."
   (let* ((repo (alist-get 'nameWithOwner (alist-get 'repository issue-node)))
          (num (alist-get 'number issue-node))
          (title (or (alist-get 'title issue-node) ""))
          (body (alist-get 'body issue-node))
          (url (alist-get 'url issue-node))
+         (node-id (alist-get 'id issue-node))
+         (state (alist-get 'state issue-node))
          (label-nodes (alist-get 'nodes (alist-get 'labels issue-node)))
          (labels (delq nil (mapcar (lambda (l) (alist-get 'name l)) label-nodes)))
          (chk (forge-cp-parse-markdown-checklist body)))
@@ -298,7 +314,10 @@ Invokes CALLBACK with `(:exit-code INT :stdout STR :stderr STR :error STR)'."
          :body body
          :labels labels
          :checklist-done (car chk)
-         :checklist-total (cdr chk))))))
+         :checklist-total (cdr chk)
+         :node-id node-id
+         :project-item-id project-item-id
+         :state state)))))
 
 (defun forge-cp-github--parse-pr-node (node &optional explicit-ticket-id)
   "Normalize a GraphQL PullRequest NODE to a `forge-cp-cr'."
@@ -388,8 +407,8 @@ Invokes CALLBACK with `(:exit-code INT :stdout STR :stderr STR :error STR)'."
 (defun forge-cp-github-parse-response (json-string)
   "Parse raw GraphQL JSON-STRING from `ControlPlaneSync'.
 Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
-`:unenriched-pr-keys', `:project-title', `:project-url', `:notice',
-and `:error'."
+`:unenriched-pr-keys', `:project-id', `:project-title', `:project-url',
+`:status-field-id', `:status-options', `:notice', and `:error'."
   (condition-case err
       (let* ((parsed (json-parse-string json-string
                                         :object-type 'alist
@@ -422,8 +441,11 @@ and `:error'."
              (enriched-keys (make-hash-table :test 'equal))
              (board-stub-keys nil)
              (unenriched-pr-keys nil)
+             (project-id nil)
              (project-title nil)
-             (project-url nil))
+             (project-url nil)
+             (status-field-id nil)
+             (status-options nil))
         (cond
          (scope-error-p
           (setq notice "GitHub token missing read:project scope — run: gh auth refresh -s read:project"))
@@ -446,11 +468,23 @@ and `:error'."
                               (forge-cp-github--select-project projects))))
             (if project
                 (progn
-                  (setq project-title (alist-get 'title project)
+                  (setq project-id (alist-get 'id project)
+                        project-title (alist-get 'title project)
                         project-url (alist-get 'url project))
+                  (when-let* ((status-field (alist-get 'field project)))
+                    (setq status-field-id (alist-get 'id status-field))
+                    (let ((opts nil))
+                      (dolist (opt (alist-get 'options status-field))
+                        (let ((opt-name (alist-get 'name opt))
+                              (opt-id (alist-get 'id opt)))
+                          (when (and (stringp opt-name) (not (string-empty-p opt-name))
+                                     (stringp opt-id) (not (string-empty-p opt-id)))
+                            (push (cons opt-name opt-id) opts))))
+                      (setq status-options (nreverse opts))))
                   (dolist (item (alist-get 'nodes (alist-get 'items project)))
                     (unless (alist-get 'isArchived item)
-                      (let* ((content (alist-get 'content item))
+                      (let* ((item-id (alist-get 'id item))
+                             (content (alist-get 'content item))
                              (status-val (or (alist-get 'name (alist-get 'fieldValueByName item))
                                              "In Progress"))
                              (visible-board-item-p
@@ -458,7 +492,7 @@ and `:error'."
                                             "done"))))
                         (when (equal (alist-get '__typename content) "Issue")
                           (when-let* ((tkt (forge-cp-github--issue-node-to-ticket
-                                            content status-val)))
+                                            content status-val item-id)))
                             (push tkt board-tickets)
                             (let ((tid (forge-cp-ticket-id tkt)))
                               ;; Linked closing PRs
@@ -514,8 +548,11 @@ and `:error'."
               :prs (nreverse prs)
               :issue-metadata (nreverse issue-metadata)
               :unenriched-pr-keys unenriched-pr-keys
+              :project-id project-id
               :project-title project-title
               :project-url project-url
+              :status-field-id status-field-id
+              :status-options status-options
               :notice notice
               :error fatal-error))
     (error
@@ -523,8 +560,11 @@ and `:error'."
            :prs nil
            :issue-metadata nil
            :unenriched-pr-keys nil
+           :project-id nil
            :project-title nil
            :project-url nil
+           :status-field-id nil
+           :status-options nil
            :notice nil
            :error (format "Failed to parse GitHub GraphQL JSON: %s"
                           (error-message-string err))))))
@@ -601,7 +641,8 @@ Automatically enriches any visible board-linked PRs not already covered by
        (cond
         (proc-err
          (funcall callback (list :board-tickets nil :prs nil :issue-metadata nil
-                                 :project-title nil :project-url nil
+                                 :project-id nil :project-title nil :project-url nil
+                                 :status-field-id nil :status-options nil
                                  :notice nil :error proc-err)))
         ((and (not (string-empty-p stdout))
               (string-prefix-p "{" stdout))
@@ -626,20 +667,23 @@ Automatically enriches any visible board-linked PRs not already covered by
              (string-match-p "authentication" (downcase stderr)))
          (funcall callback
                   (list :board-tickets nil :prs nil :issue-metadata nil
-                        :project-title nil :project-url nil
+                        :project-id nil :project-title nil :project-url nil
+                        :status-field-id nil :status-options nil
                         :notice nil
                         :error "GitHub CLI not authenticated — run: gh auth login -s read:project")))
         ((or (string-match-p "read:project" stderr)
              (string-match-p "INSUFFICIENT_SCOPES" stderr))
          (funcall callback
                   (list :board-tickets nil :prs nil :issue-metadata nil
-                        :project-title nil :project-url nil
+                        :project-id nil :project-title nil :project-url nil
+                        :status-field-id nil :status-options nil
                         :notice "GitHub token missing read:project scope — run: gh auth refresh -s read:project"
                         :error nil)))
         (t
          (funcall callback
                   (list :board-tickets nil :prs nil :issue-metadata nil
-                        :project-title nil :project-url nil
+                        :project-id nil :project-title nil :project-url nil
+                        :status-field-id nil :status-options nil
                         :notice nil
                         :error (format "gh api graphql failed (exit %d)%s"
                                        exit-code
@@ -673,7 +717,7 @@ list of `forge-cp-ticket' metadata structs."
                (lambda (spec)
                  (pcase-let ((`(,alias ,owner ,repo ,num) spec))
                    (format
-                    "  %s: repository(owner: \"%s\", name: \"%s\") { issue(number: %d) { number title body url state labels(first: 10) { nodes { name } } repository { nameWithOwner } } }"
+                    "  %s: repository(owner: \"%s\", name: \"%s\") { issue(number: %d) { id number title body url state labels(first: 10) { nodes { name } } repository { nameWithOwner } } }"
                     alias owner repo num)))
                (nreverse valid-specs)
                "\n"))
@@ -1003,6 +1047,7 @@ Invokes CALLBACK with (CODE OUT ERR)."
                                  (mapcar #'forge-cp-github--parse-comment-node
                                          (alist-get 'nodes (alist-get 'comments issue))))))
             (list :ok t
+                  :node-id (alist-get 'id issue)
                   :title (alist-get 'title issue)
                   :body (or (alist-get 'body issue) "")
                   :state (alist-get 'state issue)
@@ -1072,6 +1117,7 @@ Invokes CALLBACK with (CODE OUT ERR)."
   "query InspectIssue($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
+      id
       title
       body
       state
@@ -1253,7 +1299,7 @@ Returns the GraphQL query string, or nil if REPOS contains no valid slugs."
               (lambda (spec)
                 (pcase-let ((`(,alias ,owner ,name) spec))
                   (format
-                   "  %s: repository(owner: \"%s\", name: \"%s\") { issues(states: OPEN, first: %d, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title body url updatedAt labels(first: 10) { nodes { name } } repository { nameWithOwner } } } }"
+                   "  %s: repository(owner: \"%s\", name: \"%s\") { issues(states: OPEN, first: %d, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { id number title body url state updatedAt labels(first: 10) { nodes { name } } repository { nameWithOwner } } } }"
                    alias owner name limit)))
               (nreverse valid-specs)
               "\n")))
@@ -1367,6 +1413,279 @@ Invokes CALLBACK with `(OK-P TICKET-OR-ERROR)'."
              (funcall callback nil
                       (format "Created issue but could not parse URL from gh output: %s"
                               (string-trim out))))))))))
+
+;;;; Project v2 & Issue Write Mutations
+
+(defconst forge-cp-github--project-scope-notice
+  "GitHub token missing project write scope — run: gh auth refresh -s project"
+  "Actionable non-fatal notice surfaced when Project v2 write scope is absent.")
+
+(defconst forge-cp-github--add-project-item-mutation
+  "mutation AddProjectV2Item($projectId: ID!, $contentId: ID!) {
+  addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId}) {
+    item { id }
+  }
+}"
+  "GraphQL mutation to add an Issue/PR node to a GitHub Project v2 board.")
+
+(defconst forge-cp-github--update-project-status-mutation
+  "mutation UpdateProjectV2ItemStatus($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $projectId
+    itemId: $itemId
+    fieldId: $fieldId
+    value: { singleSelectOptionId: $optionId }
+  }) {
+    projectV2Item { id }
+  }
+}"
+  "GraphQL mutation to update a Project v2 item's Status single-select value.")
+
+(defconst forge-cp-github--issue-node-id-query
+  "query IssueNodeId($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { id }
+  }
+}"
+  "Lightweight GraphQL query to resolve an Issue's global GraphQL node ID.")
+
+(defun forge-cp-github-build-add-project-item-payload (project-id content-id)
+  "Build JSON GraphQL payload string for `addProjectV2ItemById'."
+  (json-serialize
+   `((query . ,forge-cp-github--add-project-item-mutation)
+     (variables . ((projectId . ,project-id)
+                   (contentId . ,content-id))))))
+
+(defun forge-cp-github-build-update-status-payload (project-id item-id field-id option-id)
+  "Build JSON GraphQL payload string for `updateProjectV2ItemFieldValue'."
+  (json-serialize
+   `((query . ,forge-cp-github--update-project-status-mutation)
+     (variables . ((projectId . ,project-id)
+                   (itemId . ,item-id)
+                   (fieldId . ,field-id)
+                   (optionId . ,option-id))))))
+
+(defun forge-cp-github--project-scope-error-p (errors stderr)
+  "Return non-nil if GraphQL ERRORS or STDERR indicate missing `project' scope."
+  (let ((case-fold-search t))
+    (or (cl-some
+         (lambda (e)
+           (let ((etype (or (alist-get 'type e) ""))
+                 (msg (or (alist-get 'message e) "")))
+             (or (string= (upcase etype) "INSUFFICIENT_SCOPES")
+                 (string-match-p "required scopes" msg)
+                 (string-match-p "gh auth refresh" msg)
+                 (string-match-p "resource not accessible" msg)
+                 (and (string-match-p "project" msg)
+                      (or (string= (upcase etype) "FORBIDDEN")
+                          (string-match-p "scope" msg)
+                          (string-match-p "permission" msg))))))
+         errors)
+        (and (stringp stderr)
+             (or (string-match-p "INSUFFICIENT_SCOPES" stderr)
+                 (string-match-p "required scopes" stderr)
+                 (string-match-p "gh auth refresh" stderr)
+                 (and (string-match-p "project" stderr)
+                      (string-match-p "scope" stderr)))))))
+
+(defun forge-cp-github-parse-mutation-response (code out err)
+  "Parse GraphQL mutation output (CODE, OUT, ERR) into a structured plist.
+Returns `(:ok BOOL :data ALIST :error STR :scope-error-p BOOL)'."
+  (let* ((trimmed-out (string-trim (or out "")))
+         (trimmed-err (string-trim (or err "")))
+         (parsed
+          (when (and (not (string-empty-p trimmed-out))
+                     (string-prefix-p "{" trimmed-out))
+            (condition-case nil
+                (json-parse-string trimmed-out
+                                   :object-type 'alist
+                                   :array-type 'list
+                                   :null-object nil
+                                   :false-object nil)
+              (error nil))))
+         (data (and parsed (alist-get 'data parsed)))
+         (errors (and parsed (alist-get 'errors parsed)))
+         (scope-err-p (forge-cp-github--project-scope-error-p errors trimmed-err)))
+    (cond
+     (scope-err-p
+      (list :ok nil
+            :data data
+            :error forge-cp-github--project-scope-notice
+            :scope-error-p t))
+     (errors
+      (list :ok nil
+            :data data
+            :error (mapconcat (lambda (e) (or (alist-get 'message e) "GraphQL error"))
+                              errors "; ")
+            :scope-error-p nil))
+     ((/= code 0)
+      (list :ok nil
+            :data data
+            :error (if (not (string-empty-p trimmed-err))
+                       trimmed-err
+                     (if (not (string-empty-p trimmed-out))
+                         trimmed-out
+                       (format "gh api graphql failed (exit %d)" code)))
+            :scope-error-p nil))
+     (t
+      (list :ok t
+            :data data
+            :error nil
+            :scope-error-p nil)))))
+
+(defun forge-cp-github-fetch-issue-node-id-async (repo number callback)
+  "Resolve GraphQL node ID for Issue REPO#NUMBER asynchronously.
+Invokes CALLBACK with `(OK-P NODE-ID-OR-ERROR)'."
+  (let ((pair (forge-cp-github--split-repo repo)))
+    (if (or (null pair) (not (integerp number)))
+        (funcall callback nil (format "Invalid issue target: %s#%s" repo number))
+      (forge-cp-github--run-graphql-payload-async
+       forge-cp-github--issue-node-id-query
+       `((owner . ,(car pair))
+         (name . ,(cdr pair))
+         (number . ,number))
+       (lambda (code out err)
+         (let* ((res (forge-cp-github-parse-mutation-response code out err))
+                (node-id (alist-get 'id
+                                    (alist-get 'issue
+                                               (alist-get 'repository (plist-get res :data))))))
+           (if (and (plist-get res :ok) (stringp node-id) (not (string-empty-p node-id)))
+               (funcall callback t node-id)
+             (funcall callback nil
+                      (or (plist-get res :error)
+                          (format "Could not resolve GraphQL node ID for %s#%d"
+                                  repo number))))))))))
+
+(defun forge-cp-github-add-project-item-async (project-id content-id callback)
+  "Add GitHub Issue/PR CONTENT-ID to Project v2 PROJECT-ID asynchronously.
+Invokes CALLBACK with `(:ok BOOL :item-id STR :error STR :scope-error-p BOOL)'."
+  (if (or (not (stringp project-id)) (string-empty-p project-id)
+          (not (stringp content-id)) (string-empty-p content-id))
+      (funcall callback (list :ok nil :item-id nil
+                              :error "Project ID and Issue node ID are required"
+                              :scope-error-p nil))
+    (forge-cp-github--run-gh-stdin-async
+     '("api" "graphql" "--input" "-")
+     (forge-cp-github-build-add-project-item-payload project-id content-id)
+     (lambda (code out err)
+       (let* ((res (forge-cp-github-parse-mutation-response code out err))
+              (item-id (alist-get 'id
+                                  (alist-get 'item
+                                             (alist-get 'addProjectV2ItemById
+                                                        (plist-get res :data))))))
+         (if (and (plist-get res :ok) (stringp item-id) (not (string-empty-p item-id)))
+             (funcall callback (list :ok t :item-id item-id :error nil :scope-error-p nil))
+           (funcall callback
+                    (list :ok nil
+                          :item-id nil
+                          :error (or (plist-get res :error)
+                                     "addProjectV2ItemById returned no item ID")
+                          :scope-error-p (plist-get res :scope-error-p)))))))))
+
+(defun forge-cp-github-update-project-status-async (project-id item-id field-id option-id callback)
+  "Update Project v2 item ITEM-ID Status field to OPTION-ID asynchronously.
+Uses PROJECT-ID and FIELD-ID; invokes CALLBACK with
+`(:ok BOOL :error STR :scope-error-p BOOL)'."
+  (if (or (not (stringp project-id)) (string-empty-p project-id)
+          (not (stringp item-id)) (string-empty-p item-id)
+          (not (stringp field-id)) (string-empty-p field-id)
+          (not (stringp option-id)) (string-empty-p option-id))
+      (funcall callback (list :ok nil
+                              :error "Project ID, item ID, Status field ID, and option ID are required"
+                              :scope-error-p nil))
+    (forge-cp-github--run-gh-stdin-async
+     '("api" "graphql" "--input" "-")
+     (forge-cp-github-build-update-status-payload project-id item-id field-id option-id)
+     (lambda (code out err)
+       (let ((res (forge-cp-github-parse-mutation-response code out err)))
+         (funcall callback
+                  (list :ok (plist-get res :ok)
+                        :error (plist-get res :error)
+                        :scope-error-p (plist-get res :scope-error-p))))))))
+
+(cl-defun forge-cp-github-build-issue-edit-args
+    (repo number &key title body-stdin-p add-labels remove-labels)
+  "Build `gh issue edit' argument list for REPO#NUMBER."
+  (append (list "issue" "edit" (number-to-string number) "--repo" repo)
+          (when (and (stringp title) (not (string-empty-p (string-trim title))))
+            (list "--title" (string-trim title)))
+          (when body-stdin-p
+            (list "--body-file" "-"))
+          (cl-loop for lbl in add-labels
+                   when (and (stringp lbl) (not (string-empty-p (string-trim lbl))))
+                   append (list "--add-label" (string-trim lbl)))
+          (cl-loop for lbl in remove-labels
+                   when (and (stringp lbl) (not (string-empty-p (string-trim lbl))))
+                   append (list "--remove-label" (string-trim lbl)))))
+
+(defun forge-cp-github-build-issue-state-args (repo number state &optional reason)
+  "Build `gh issue close' or `gh issue reopen' argument list for REPO#NUMBER.
+STATE is `'closed' or `'open'.  Optional REASON (for close) is e.g. \"completed\"
+or \"not planned\"."
+  (if (eq state 'closed)
+      (append (list "issue" "close" (number-to-string number) "--repo" repo)
+              (when (and (stringp reason) (not (string-empty-p (string-trim reason))))
+                (list "--reason" (string-trim reason))))
+    (list "issue" "reopen" (number-to-string number) "--repo" repo)))
+
+(defun forge-cp-github-edit-issue-async (repo number changes callback)
+  "Edit GitHub issue REPO#NUMBER according to CHANGES plist asynchronously.
+CHANGES supports `:title', `:body', `:add-labels', and `:remove-labels'.
+Invokes CALLBACK with `(OK-P ERROR-STR-OR-NIL)'."
+  (if (or (not (stringp repo)) (string-empty-p (string-trim repo))
+          (not (integerp number)))
+      (funcall callback nil (format "Invalid issue target: %s#%s" repo number))
+    (let* ((has-body (and (plist-member changes :body) t))
+           (body (or (plist-get changes :body) ""))
+           (args (forge-cp-github-build-issue-edit-args
+                  repo number
+                  :title (plist-get changes :title)
+                  :body-stdin-p has-body
+                  :add-labels (plist-get changes :add-labels)
+                  :remove-labels (plist-get changes :remove-labels)))
+           (handle (lambda (code out err)
+                     (if (= code 0)
+                         (funcall callback t nil)
+                       (funcall callback nil
+                                (string-trim (if (string-empty-p err) out err)))))))
+      (if has-body
+          (forge-cp-github--run-gh-stdin-async args body handle)
+        (forge-cp-github--run-gh-async args handle)))))
+
+(defun forge-cp-github-set-issue-state-async (repo number state callback &optional reason)
+  "Close (`'closed') or reopen (`'open') issue REPO#NUMBER asynchronously.
+Invokes CALLBACK with `(OK-P ERROR-STR-OR-NIL)'."
+  (if (or (not (stringp repo)) (string-empty-p (string-trim repo))
+          (not (integerp number)))
+      (funcall callback nil (format "Invalid issue target: %s#%s" repo number))
+    (forge-cp-github--run-gh-async
+     (forge-cp-github-build-issue-state-args repo number state reason)
+     (lambda (code out err)
+       (if (= code 0)
+           (funcall callback t nil)
+         (funcall callback nil
+                  (string-trim (if (string-empty-p err) out err))))))))
+
+(defun forge-cp-github-fetch-repo-labels-async (repo callback)
+  "Fetch label names defined on REPO asynchronously.
+Invokes CALLBACK with `(OK-P LABELS-OR-ERROR)'."
+  (if (or (not (stringp repo)) (string-empty-p (string-trim repo)))
+      (funcall callback nil "Invalid repository")
+    (forge-cp-github--run-gh-async
+     (list "label" "list" "--repo" repo "--limit" "100" "--json" "name")
+     (lambda (code out err)
+       (if (/= code 0)
+           (funcall callback nil (string-trim (if (string-empty-p err) out err)))
+         (condition-case parse-err
+             (let* ((arr (json-parse-string (string-trim out)
+                                            :object-type 'alist
+                                            :array-type 'list
+                                            :null-object nil
+                                            :false-object nil))
+                    (names (delq nil (mapcar (lambda (item) (alist-get 'name item)) arr))))
+               (funcall callback t names))
+           (error
+            (funcall callback nil (error-message-string parse-err)))))))))
 
 (provide 'forge-cp-github)
 ;;; forge-cp-github.el ends here
