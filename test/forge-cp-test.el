@@ -471,56 +471,57 @@
                                      :title "Todo story" :board-status "Todo"
                                      :crs nil))
          (meta (list :project-title "Roadmap" :last-sync "08:00:00")))
-    (with-temp-buffer
-      (forge-control-plane-mode)
-      (forge-cp-ui-render (list t1 t2) meta nil)
-      ;; Verify ticket #12 starts expanded and Todo #13 starts folded.
-      (let* ((sec-t1 (cl-find-if (lambda (s) (object-of-class-p s 'forge-cp-ticket-section))
-                                 (oref magit-root-section children)))
-             (sec-t2 (nth 1 (oref magit-root-section children)))
-             (sec-cr1 (nth 0 (oref sec-t1 children)))
-             (sec-cr2 (nth 1 (oref sec-t1 children))))
-        (should (null (oref sec-t1 hidden)))
-        (should (oref sec-t2 hidden))
-        ;; Folded sections must actually carry `invisible' overlays on their bodies.
-        (should (invisible-p (oref sec-t2 content)))
-        (should (invisible-p (oref sec-cr1 content)))
-        (should (invisible-p (oref sec-cr2 content)))
-        (should-not (invisible-p (oref sec-t1 content)))
-        ;; Expand cr1 and t2, leave cr2 folded, move point to cr2.
-        (magit-section-show sec-cr1)
-        (should (null (oref sec-cr1 hidden)))
-        (should-not (invisible-p (oref sec-cr1 content)))
-        (magit-section-show sec-t2)
-        (should (null (oref sec-t2 hidden)))
-        (should-not (invisible-p (oref sec-t2 content)))
-        (goto-char (oref sec-cr2 start))
-        (let ((ident-before (magit-section-ident (magit-current-section))))
-          ;; Re-render with updated title on cr1 (new struct instances, same identity).
-          (let* ((cr1-new (copy-forge-cp-cr cr1))
-                 (t1-new (copy-forge-cp-ticket t1)))
-            (setf (forge-cp-cr-title cr1-new) "First PR (updated)")
-            (setf (forge-cp-ticket-crs t1-new) (list cr1-new cr2))
-            (forge-cp-ui-render (list t1-new (copy-forge-cp-ticket t2)) meta nil))
-          ;; Verify cursor stayed on cr2 and fold states (including overlays!) survived refresh.
-          (should (equal (magit-section-ident (magit-current-section)) ident-before))
-          (let* ((new-t1 (nth 0 (oref magit-root-section children)))
-                 (new-t2 (nth 1 (oref magit-root-section children)))
-                 (new-cr1 (nth 0 (oref new-t1 children)))
-                 (new-cr2 (nth 1 (oref new-t1 children))))
-            (should (null (oref new-cr1 hidden)))
-            (should-not (invisible-p (oref new-cr1 content)))
-            (should (oref new-cr2 hidden))
-            (should (invisible-p (oref new-cr2 content)))
-            (should (null (oref new-t2 hidden)))
-            (should-not (invisible-p (oref new-t2 content)))
-            ;; Now fold t1 and re-render: t1 must stay visually folded after refresh.
-            (magit-section-hide new-t1)
-            (should (invisible-p (oref new-t1 content)))
-            (forge-cp-ui-render (list (copy-forge-cp-ticket t1) (copy-forge-cp-ticket t2)) meta nil)
-            (let ((after-t1 (nth 0 (oref magit-root-section children))))
-              (should (oref after-t1 hidden))
-              (should (invisible-p (oref after-t1 content))))))))))
+    (let ((forge-cp-default-grouping 'story))
+      (with-temp-buffer
+        (forge-control-plane-mode)
+        (forge-cp-ui-render (list t1 t2) meta nil)
+        ;; Verify ticket #12 starts expanded and Todo #13 starts folded.
+        (let* ((sec-t1 (cl-find-if (lambda (s) (object-of-class-p s 'forge-cp-ticket-section))
+                                   (oref magit-root-section children)))
+               (sec-t2 (nth 1 (oref magit-root-section children)))
+               (sec-cr1 (nth 0 (oref sec-t1 children)))
+               (sec-cr2 (nth 1 (oref sec-t1 children))))
+          (should (null (oref sec-t1 hidden)))
+          (should (oref sec-t2 hidden))
+          ;; Folded sections must actually carry `invisible' overlays on their bodies.
+          (should (invisible-p (oref sec-t2 content)))
+          (should (invisible-p (oref sec-cr1 content)))
+          (should (invisible-p (oref sec-cr2 content)))
+          (should-not (invisible-p (oref sec-t1 content)))
+          ;; Expand cr1 and t2, leave cr2 folded, move point to cr2.
+          (magit-section-show sec-cr1)
+          (should (null (oref sec-cr1 hidden)))
+          (should-not (invisible-p (oref sec-cr1 content)))
+          (magit-section-show sec-t2)
+          (should (null (oref sec-t2 hidden)))
+          (should-not (invisible-p (oref sec-t2 content)))
+          (goto-char (oref sec-cr2 start))
+          (let ((ident-before (magit-section-ident (magit-current-section))))
+            ;; Re-render with updated title on cr1 (new struct instances, same identity).
+            (let* ((cr1-new (copy-forge-cp-cr cr1))
+                   (t1-new (copy-forge-cp-ticket t1)))
+              (setf (forge-cp-cr-title cr1-new) "First PR (updated)")
+              (setf (forge-cp-ticket-crs t1-new) (list cr1-new cr2))
+              (forge-cp-ui-render (list t1-new (copy-forge-cp-ticket t2)) meta nil))
+            ;; Verify cursor stayed on cr2 and fold states (including overlays!) survived refresh.
+            (should (equal (magit-section-ident (magit-current-section)) ident-before))
+            (let* ((new-t1 (nth 0 (oref magit-root-section children)))
+                   (new-t2 (nth 1 (oref magit-root-section children)))
+                   (new-cr1 (nth 0 (oref new-t1 children)))
+                   (new-cr2 (nth 1 (oref new-t1 children))))
+              (should (null (oref new-cr1 hidden)))
+              (should-not (invisible-p (oref new-cr1 content)))
+              (should (oref new-cr2 hidden))
+              (should (invisible-p (oref new-cr2 content)))
+              (should (null (oref new-t2 hidden)))
+              (should-not (invisible-p (oref new-t2 content)))
+              ;; Now fold t1 and re-render: t1 must stay visually folded after refresh.
+              (magit-section-hide new-t1)
+              (should (invisible-p (oref new-t1 content)))
+              (forge-cp-ui-render (list (copy-forge-cp-ticket t1) (copy-forge-cp-ticket t2)) meta nil)
+              (let ((after-t1 (nth 0 (oref magit-root-section children))))
+                (should (oref after-t1 hidden))
+                (should (invisible-p (oref after-t1 content)))))))))))
 
 (ert-deftest forge-cp-test-non-selected-window-point-and-right-pane ()
   (let* ((cr1 (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#12"
@@ -545,9 +546,10 @@
           (set-window-parameter (selected-window) 'forge-cp-right-pane t)
           (should (null (forge-cp-ui--find-right-pane)))
           (set-window-parameter (selected-window) 'forge-cp-right-pane nil)
-          ;; Move point to CR 2, then open another window and select it.
+          ;; Move point to CR 2 (inside Repo -> Issue -> CR), then open another window.
           (let* ((cp-win (selected-window))
-                 (sec-t1 (car (oref magit-root-section children)))
+                 (sec-repo (car (oref magit-root-section children)))
+                 (sec-t1 (car (oref sec-repo children)))
                  (sec-cr2 (nth 1 (oref sec-t1 children)))
                  (ident-before (magit-section-ident sec-cr2)))
             (set-window-point cp-win (oref sec-cr2 start))
@@ -1022,15 +1024,16 @@
       (should (= (length (forge-cp-ticket-crs (car only-ready))) 1))
       (should (= (forge-cp-cr-number (car (forge-cp-ticket-crs (car only-ready)))) 49))
       (should (= (forge-cp-cr-number (car (forge-cp-ticket-crs (car only-ci)))) 48)))
-    ;; Header KPI strip & story rollup render cleanly.
+    ;; Header KPI strip & rollup render cleanly in default Repo view and Story view.
     (with-temp-buffer
       (forge-control-plane-mode)
       (forge-cp-ui-render (list tkt) (list :project-title "Test") nil)
       (let ((txt (buffer-string)))
         (should (string-match-p "⚠ 1 attn" txt))
         (should (string-match-p "✓ 1 ready" txt))
-        (should (string-match-p "☑ 3/5" txt))
-        (should (string-match-p "Pipeline:" txt))))))
+        (should (string-match-p "☑ 3/5" txt)))
+      (forge-cp-ui-toggle-grouping)
+      (should (string-match-p "Pipeline:" (buffer-string))))))
 
 (ert-deftest forge-cp-test-github-tier1-diffstat-and-checklist ()
   (let* ((json
@@ -2261,70 +2264,111 @@
                                        :repo "roaur/homelab-infra" :number 20
                                        :title "Provision collector" :status 'merged
                                        :branch "ha-collector-1/podman" :ci-status 'pass))
+         (cr-unlinked (forge-cp-cr-create :forge 'github :ticket-id "UNLINKED"
+                                          :repo "roaur/wordstream" :number 99
+                                          :title "Ad-hoc patch" :status 'open
+                                          :branch "hotfix/patch" :ci-status 'pass))
          (t1 (forge-cp-ticket-create :id "roaur/ha-collector#1" :short-id "ha-collector#1"
                                      :repo "roaur/ha-collector" :number 1
                                      :title "Collector default" :board-status "In Progress"
                                      :crs (list cr-ha cr-infra)))
          (t2 (forge-cp-ticket-create :id "roaur/wordstream#2" :short-id "wordstream#2"
                                      :repo "roaur/wordstream" :number 2
-                                     :title "Planned story" :board-status "In Progress"
+                                     :title "Planned story" :board-status "Todo"
                                      :crs nil))
+         (t-unlinked (forge-cp-ticket-create :id "UNLINKED" :short-id "UNLINKED"
+                                             :repo nil :number nil
+                                             :title "Unlinked Pull Requests & Branches"
+                                             :board-status "Active"
+                                             :crs (list cr-unlinked)))
          (meta (list :project-title "Board" :last-sync "10:00:00")))
     (with-temp-buffer
       (forge-control-plane-mode)
-      (forge-cp-ui-render (list t1 t2) meta nil)
-      ;; Story view: concise non-zero Pipeline + multi-repo Repos sub-line + banner face.
-      (let* ((txt (buffer-string))
-             (first-tkt (car (oref magit-root-section children)))
-             (accent-face (get-text-property (oref first-tkt start) 'font-lock-face))
-             (nl-face (get-text-property (1- (oref first-tkt content)) 'font-lock-face)))
-        (should (string-match-p "Group: Story" txt))
-        (should (string-match-p "Repos: ha-collector, homelab-infra" txt))
-        (should (string-match-p "Pipeline: 1 Open → 1 Merged" txt))
-        (should-not (string-match-p "0 Draft" txt))
-        (should (string-match-p "✗ FIX CI" txt))
-        (should (string-match-p "✓ MERGED" txt))
-        (should (null (get-text-property (oref first-tkt start) 'face)))
-        (should (equal accent-face (list (forge-cp-ui-repo-face "roaur/ha-collector")
-                                         'forge-cp-story-header)))
-        (should (eq nl-face 'forge-cp-story-header)))
-      ;; Toggle to Repo grouping (`S'), verifying no collision with `s' (`set-status').
+      (forge-cp-ui-render (list t1 t2 t-unlinked) meta nil)
+      ;; Keybindings: `s' is set-status, `S' is toggle-grouping, `R' is filter-repo.
       (should (eq (lookup-key forge-control-plane-mode-map (kbd "s"))
                   #'forge-cp-ui-set-status))
       (should (eq (lookup-key forge-control-plane-mode-map (kbd "S"))
                   #'forge-cp-ui-toggle-grouping))
       (should (eq (lookup-key forge-control-plane-mode-map (kbd "R"))
                   #'forge-cp-ui-filter-repo))
-      (forge-cp-ui-toggle-grouping)
+      ;; Default view is 3-level By Repo (Issue Home Repo -> Issue -> Worktrees/PRs).
       (should (eq (forge-cp-ui--current-grouping) 'repo))
-      (should (string-match-p "Group: Repo" (buffer-string)))
-      (let* ((repo-secs (oref magit-root-section children))
+      (let* ((txt (buffer-string))
+             (repo-secs (oref magit-root-section children))
              (first-repo (nth 0 repo-secs))
-             (second-repo (nth 1 repo-secs)))
+             (second-repo (nth 1 repo-secs))
+             (accent-face (get-text-property (oref first-repo start) 'font-lock-face))
+             (nl-face (get-text-property (1- (oref first-repo content)) 'font-lock-face)))
+        (should (string-match-p "Group: Repo" txt))
+        ;; Only 2 top-level repos (`ha-collector` and `wordstream`); `homelab-infra`
+        ;; companion CR stays nested under `ha-collector#1` without duplicating the issue!
+        (should (= (length repo-secs) 2))
         (should (object-of-class-p first-repo 'forge-cp-repo-section))
-        ;; Attention repo (`ha-collector') sorts first.
         (should (equal (plist-get (oref first-repo value) :repo) "roaur/ha-collector"))
+        (should (equal (plist-get (oref second-repo value) :repo) "roaur/wordstream"))
+        ;; Repo header banner composes repo face + `forge-cp-story-header' without shadowing `face'.
+        (should (null (get-text-property (oref first-repo start) 'face)))
+        (should (equal accent-face (list (forge-cp-ui-repo-face "roaur/ha-collector")
+                                         'forge-cp-story-header)))
+        (should (eq nl-face 'forge-cp-story-header))
         ;; Pressing `o' on repo header resolves GitHub repo URL.
         (goto-char (oref first-repo start))
         (should (equal (forge-cp-ui--url-at-point) "https://github.com/roaur/ha-collector"))
-        ;; Point on a CR inside a Repo section still resolves its parent Story!
-        (let ((cr-sec (car (oref first-repo children))))
-          (should (object-of-class-p cr-sec 'forge-cp-cr-section))
-          (goto-char (oref cr-sec start))
+        ;; Level 2 inside `ha-collector' is `forge-cp-ticket-section' (#1),
+        ;; Level 3 inside #1 are BOTH CRs (`ha-collector' + `homelab-infra').
+        (let* ((tkt-sec (car (oref first-repo children)))
+               (cr-secs (oref tkt-sec children))
+               (cr1-sec (nth 0 cr-secs))
+               (cr2-sec (nth 1 cr-secs)))
+          (should (object-of-class-p tkt-sec 'forge-cp-ticket-section))
+          (should (= (length cr-secs) 2))
+          (should (object-of-class-p cr1-sec 'forge-cp-cr-section))
+          (should (equal (forge-cp-cr-repo (oref cr2-sec value)) "roaur/homelab-infra"))
+          ;; Point on a CR inside 3-level Repo view resolves its parent Story!
+          (goto-char (oref cr1-sec start))
           (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point))
-                         "roaur/ha-collector#1")))
-        ;; Fold state & cursor identity survive re-render in Repo view.
+                         "roaur/ha-collector#1"))
+          ;; Unlinked CR in `wordstream' buckets under `wordstream' -> [Unlinked] after real issues.
+          (let ((ws-tkts (oref second-repo children)))
+            (should (= (length ws-tkts) 2))
+            (should (equal (forge-cp-ticket-id (oref (nth 0 ws-tkts) value))
+                           "roaur/wordstream#2"))
+            (should (string-prefix-p "UNLINKED:" (forge-cp-ticket-id (oref (nth 1 ws-tkts) value)))))
+          ;; Fold BOTH repo and issue, then verify `!' unfolds full ancestor chain to CR!
+          (magit-section-hide tkt-sec)
+          (magit-section-hide first-repo)
+          (should (oref first-repo hidden))
+          (should (oref tkt-sec hidden))
+          (goto-char (point-min))
+          (forge-cp-ui-next-attention)
+          (should-not (oref first-repo hidden))
+          (should-not (oref tkt-sec hidden))
+          (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/fix")))
+        ;; 3-level fold state & cursor identity survive re-render.
         (magit-section-hide second-repo)
         (goto-char (oref first-repo start))
         (let ((ident-before (magit-section-ident (magit-current-section))))
-          (forge-cp-ui-render (list t1 t2) meta nil)
+          (forge-cp-ui-render (list t1 t2 t-unlinked) meta nil)
           (should (equal (magit-section-ident (magit-current-section)) ident-before))
           (should (oref (nth 1 (oref magit-root-section children)) hidden))))
-      ;; Toggle back to Story grouping.
+      ;; Toggle (`S') to flat Story grouping and verify concise non-zero Pipeline + Repos sub-line.
       (forge-cp-ui-toggle-grouping)
       (should (eq (forge-cp-ui--current-grouping) 'story))
+      (let ((txt (buffer-string)))
+        (should (string-match-p "Group: Story" txt))
+        (should (string-match-p "Repos: ha-collector, homelab-infra" txt))
+        (should (string-match-p "Pipeline: 1 Open → 1 Merged" txt))
+        (should-not (string-match-p "0 Draft" txt))
+        (should (string-match-p "✗ FIX CI" txt))
+        (should (string-match-p "✓ MERGED" txt))
+        (should (object-of-class-p (car (oref magit-root-section children))
+                                   'forge-cp-ticket-section)))
+      ;; Toggle (`S') back to default Repo grouping.
+      (forge-cp-ui-toggle-grouping)
+      (should (eq (forge-cp-ui--current-grouping) 'repo))
       (should (object-of-class-p (car (oref magit-root-section children))
-                                 'forge-cp-ticket-section)))))
+                                 'forge-cp-repo-section)))))
 
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
