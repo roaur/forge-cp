@@ -381,14 +381,15 @@ attaches interactive checklist text properties to non-fenced task items."
           (propertize (format " Linked PRs & Branches (%d)" (length crs))
                       'font-lock-face 'forge-cp-ticket-id))
         (dolist (cr crs)
-          (let ((repo-s (file-name-nondirectory (or (forge-cp-cr-repo cr) "")))
-                (num (forge-cp-cr-number cr)))
+          (let* ((repo (forge-cp-cr-repo cr))
+                 (repo-s (file-name-nondirectory (or repo "")))
+                 (repo-face (forge-cp-ui-repo-face repo))
+                 (num (forge-cp-cr-number cr)))
             (insert "   "
-                    (forge-cp-ui--format-cr-status (forge-cp-cr-status cr))
+                    (forge-cp-ui--format-action-pill cr)
                     "  "
-                    (forge-cp-ui--format-ci (forge-cp-cr-ci-status cr))
-                    "  "
-                    (propertize (if num (format "%s#%d" repo-s num) (format "%s:local" repo-s))
+                    (propertize repo-s 'font-lock-face repo-face)
+                    (propertize (if num (format "#%d" num) ":local")
                                 'font-lock-face 'bold)
                     "  "
                     (or (forge-cp-cr-title cr) "")
@@ -475,7 +476,8 @@ attaches interactive checklist text properties to non-fenced task items."
             (concat " "
                     (propertize "Linked Story: " 'font-lock-face 'forge-cp-ticket-id)
                     (propertize (or (forge-cp-ticket-short-id parent-ticket) "")
-                                'font-lock-face 'bold)
+                                'font-lock-face (forge-cp-ui-repo-face
+                                                 (forge-cp-ticket-repo parent-ticket)))
                     "  "
                     (or (forge-cp-ticket-title parent-ticket) "")
                     (if (> (cdr s-chk) 0)

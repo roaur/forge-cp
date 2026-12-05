@@ -175,6 +175,31 @@ in the \"Todo\" Project v2 column."
   :type 'boolean
   :group 'forge-cp)
 
+(defcustom forge-cp-default-grouping 'story
+  "Default top-level grouping mode for `*forge-control-plane*'.
+Either `story' (group CRs under Story cards) or `repo' (group CRs
+under per-repository cards).  Toggle live with `S'."
+  :type '(choice (const :tag "By Story" story)
+                 (const :tag "By Repository" repo))
+  :group 'forge-cp)
+
+(defcustom forge-cp-repo-face-alist nil
+  "Optional alist mapping repository names to specific faces.
+Keys may be either full \"owner/repo\" strings or short repo names
+like \"forge-cp\".  Repositories not listed here receive a
+deterministic color from `forge-cp-repo-0' through `forge-cp-repo-7'."
+  :type '(alist :key-type (string :tag "Repository")
+                :value-type (face :tag "Face"))
+  :group 'forge-cp)
+
+(defcustom forge-cp-title-max-width nil
+  "Maximum display width for CR titles on collapsed board rows.
+When nil, adapts automatically to the current window width so
+alignment and right-side telemetry stay legible even in a split pane."
+  :type '(choice (const :tag "Auto-adapt to window width" nil)
+                 (integer :tag "Fixed column width"))
+  :group 'forge-cp)
+
 ;;;; Data Structures
 
 (cl-defstruct (forge-cp-check (:constructor forge-cp-check-create))
