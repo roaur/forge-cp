@@ -175,12 +175,13 @@ in the \"Todo\" Project v2 column."
   :type 'boolean
   :group 'forge-cp)
 
-(defcustom forge-cp-default-grouping 'story
+(defcustom forge-cp-default-grouping 'repo
   "Default top-level grouping mode for `*forge-control-plane*'.
-Either `story' (group CRs under Story cards) or `repo' (group CRs
-under per-repository cards).  Toggle live with `S'."
-  :type '(choice (const :tag "By Story" story)
-                 (const :tag "By Repository" repo))
+Either `repo' (3-level Repo -> Issue -> Worktrees/PRs grouped by each
+issue's home repository) or `story' (flat Story -> Worktrees/PRs).
+Toggle live with `S'."
+  :type '(choice (const :tag "By Repository (Repo -> Issue -> Worktrees)" repo)
+                 (const :tag "By Story (Flat)" story))
   :group 'forge-cp)
 
 (defcustom forge-cp-repo-face-alist nil
