@@ -405,29 +405,53 @@ Invokes CALLBACK with `(OK-P RESULT-PLIST-OR-ERROR-STR)'."
     (when (buffer-live-p buf)
       (buffer-local-value 'forge-cp-ui--cached-worktrees buf))))
 
-(defun forge-cp-agy--find-existing-worktree (ticket &optional cr)
-  "Find an existing checked-out `(WT-PATH . BRANCH)' for TICKET or CR, or nil."
-  (or
-   (when-let* ((wt (and cr (forge-cp-cr-worktree cr)))
-               (p (forge-cp-worktree-path wt)))
-     (when (file-directory-p p)
-       (cons p (or (forge-cp-worktree-branch wt) (forge-cp-cr-branch cr)))))
-   (cl-loop for item in (and ticket (forge-cp-ticket-crs ticket))
-            for wt = (forge-cp-cr-worktree item)
-            for p = (and wt (forge-cp-worktree-path wt))
-            when (and p (file-directory-p p))
-            return (cons p (or (forge-cp-worktree-branch wt)
-                               (forge-cp-cr-branch item))))
-   (when (and ticket (forge-cp-ticket-id ticket))
-     (let ((tid (forge-cp-ticket-id ticket)))
-       (cl-loop for wt in (forge-cp-agy--cached-worktrees)
-                for p = (forge-cp-worktree-path wt)
-                for br = (forge-cp-worktree-branch wt)
-                when (and p (file-directory-p p) br
-                          (equal tid (forge-cp-extract-branch-ticket-id
-                                      br (forge-cp-worktree-repo wt)
-                                      (list ticket))))
-                return (cons p br))))))
+(defun forge-cp-agy--find-existing-worktree (ticket &optional cr target-repo cached-worktrees)
+  "Find an existing checked-out `(WT-PATH . BRANCH)' for TICKET or CR, or nil.
+Scopes lookup to TARGET-REPO (defaulting to CR's or TICKET's repository) and,
+when CR carries a branch name, to that branch.  Optional CACHED-WORKTREES
+overrides `(forge-cp-agy--cached-worktrees)' for deterministic testing."
+  (let* ((resolved-repo (or target-repo
+                            (and cr (forge-cp-cr-repo cr))
+                            (and ticket (forge-cp-ticket-repo ticket))))
+         (target-branch (and cr (forge-cp-cr-branch cr)))
+         (worktrees (or cached-worktrees (forge-cp-agy--cached-worktrees))))
+    (cl-flet ((repo-matches-p (wt-repo &optional item-repo)
+                (let ((eff (or wt-repo item-repo)))
+                  (if resolved-repo
+                      (and eff (equal eff resolved-repo))
+                    (and eff t))))
+              (branch-matches-p (br)
+                (or (null target-branch)
+                    (and br (equal br target-branch)))))
+      (or
+       (when-let* ((wt (and cr (forge-cp-cr-worktree cr)))
+                   (p (forge-cp-worktree-path wt)))
+         (when (and (file-directory-p p)
+                    (repo-matches-p (forge-cp-worktree-repo wt)
+                                    (forge-cp-cr-repo cr)))
+           (cons p (or (forge-cp-worktree-branch wt) (forge-cp-cr-branch cr)))))
+       (cl-loop for item in (and ticket (forge-cp-ticket-crs ticket))
+                for wt = (forge-cp-cr-worktree item)
+                for p = (and wt (forge-cp-worktree-path wt))
+                for br = (or (and wt (forge-cp-worktree-branch wt))
+                             (forge-cp-cr-branch item))
+                when (and p (file-directory-p p)
+                          (repo-matches-p (forge-cp-worktree-repo wt)
+                                          (forge-cp-cr-repo item))
+                          (branch-matches-p br))
+                return (cons p br))
+       (when (and ticket (forge-cp-ticket-id ticket))
+         (let ((tid (forge-cp-ticket-id ticket)))
+           (cl-loop for wt in worktrees
+                    for wt-repo = (forge-cp-worktree-repo wt)
+                    for p = (forge-cp-worktree-path wt)
+                    for br = (forge-cp-worktree-branch wt)
+                    when (and p (file-directory-p p) br wt-repo
+                              (repo-matches-p wt-repo)
+                              (branch-matches-p br)
+                              (equal tid (forge-cp-extract-branch-ticket-id
+                                          br wt-repo (list ticket))))
+                    return (cons p br))))))))
 
 (defun forge-cp-agy--default-slug-for-ticket (ticket)
   "Compute a clean default branch slug for TICKET."
@@ -438,17 +462,23 @@ Invokes CALLBACK with `(OK-P RESULT-PLIST-OR-ERROR-STR)'."
 
 (defun forge-cp-agy--build-session (ticket &optional cr)
   "Build initial dispatch session plist for TICKET and optional CR."
-  (let* ((repos (forge-cp-git-list-base-repos (forge-cp-agy--cached-worktrees)))
+  (let* ((cached-wts (forge-cp-agy--cached-worktrees))
+         (repos (forge-cp-git-list-base-repos cached-wts))
          (repo-name (or (and cr (forge-cp-cr-repo cr))
                         (and ticket (forge-cp-ticket-repo ticket))))
          (base-path (cdr (assoc repo-name repos)))
-         (existing (forge-cp-agy--find-existing-worktree ticket cr))
+         (existing (forge-cp-agy--find-existing-worktree
+                    ticket cr repo-name cached-wts))
+         (checkout-spec (unless existing
+                          (forge-cp-ui--cr-checkout-spec cr)))
          (project-info (forge-cp-agy-resolve-project base-path)))
     (list :ticket ticket
           :repo repo-name
           :base-repo-path base-path
           :existing-worktree-path (car existing)
           :existing-branch (cdr existing)
+          :checkout-branch (car checkout-spec)
+          :existing-remote-p (cdr checkout-spec)
           :use-worktree (if base-path t nil)
           :branch-slug (forge-cp-agy--default-slug-for-ticket ticket)
           :mode (or forge-cp-antigravity-default-mode 'plan)
@@ -461,6 +491,7 @@ Invokes CALLBACK with `(OK-P RESULT-PLIST-OR-ERROR-STR)'."
 (defun forge-cp-agy--session-target-branch (session)
   "Return the git branch name that SESSION will use."
   (or (plist-get session :existing-branch)
+      (plist-get session :checkout-branch)
       (forge-cp-format-branch-for-ticket
        (plist-get session :ticket)
        (plist-get session :repo)
@@ -473,10 +504,12 @@ Invokes CALLBACK with `(OK-P RESULT-PLIST-OR-ERROR-STR)'."
 When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
   (let* ((ticket (plist-get session :ticket))
          (repo (or (plist-get session :repo) (forge-cp-ticket-repo ticket)))
+         (issue-repo (or (forge-cp-ticket-repo ticket) repo))
          (num (forge-cp-ticket-number ticket))
          (base-path (plist-get session :base-repo-path))
          (use-wt (and (plist-get session :use-worktree) base-path))
          (existing-wt (plist-get session :existing-worktree-path))
+         (existing-remote-p (plist-get session :existing-remote-p))
          (branch (forge-cp-agy--session-target-branch session))
          (mode (plist-get session :mode))
          (model-label (plist-get session :model-label))
@@ -491,7 +524,7 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
                         (truncate-string-to-width
                          (or (forge-cp-ticket-title ticket) "") 64 nil nil "…")))
          (need-wt-create (and use-wt (not existing-wt)))
-         (need-details (and include-comments repo (integerp num)))
+         (need-details (and include-comments issue-repo (integerp num)))
          (wt-done (not need-wt-create))
          (details-done (not need-details))
          (resolved-wt (if use-wt existing-wt nil))
@@ -552,7 +585,7 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
         (let ((wt-fn (or forge-cp-agy-create-worktree-fn
                          #'forge-cp-git-create-worktree-async)))
           (funcall
-           wt-fn base-path branch nil
+           wt-fn base-path branch existing-remote-p
            (lambda (ok path-or-err)
              (if (not ok)
                  (progn
@@ -576,7 +609,7 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
         (let ((fetch-fn (or forge-cp-agy-fetch-issue-details-fn
                             #'forge-cp-github-fetch-issue-details-async)))
           (funcall
-           fetch-fn repo num
+           fetch-fn issue-repo num
            (lambda (res)
              (setq fetched-details res
                    details-done t)
@@ -602,14 +635,20 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
                                  'face 'forge-cp-notice))
                     (t
                      (propertize "project-less fallback" 'face 'forge-cp-notice))))
+         (repo-prefix (if-let* ((r (plist-get s :repo)))
+                          (concat (file-name-nondirectory r) ":")
+                        ""))
          (wt-str (cond
                   ((not (plist-get s :use-worktree))
                    (propertize "OFF (base repo)" 'face 'forge-cp-header-meta))
                   ((plist-get s :existing-worktree-path)
-                   (propertize (format "reuse %s" (plist-get s :existing-branch))
+                   (propertize (format "reuse %s%s" repo-prefix (plist-get s :existing-branch))
                                'face 'forge-cp-ci-pass))
+                  ((plist-get s :checkout-branch)
+                   (propertize (format "checkout %s%s" repo-prefix (plist-get s :checkout-branch))
+                               'face 'forge-cp-branch))
                   (t
-                   (propertize (format "create %s" (forge-cp-agy--session-target-branch s))
+                   (propertize (format "create %s%s" repo-prefix (forge-cp-agy--session-target-branch s))
                                'face 'forge-cp-branch)))))
     (concat
      (propertize " Antigravity Dispatch\n" 'face 'forge-cp-header-title)
@@ -693,6 +732,9 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
   (when (plist-get forge-cp-agy--session :existing-worktree-path)
     (user-error "Reusing existing worktree on branch `%s'"
                 (plist-get forge-cp-agy--session :existing-branch)))
+  (when (plist-get forge-cp-agy--session :checkout-branch)
+    (user-error "Checking out existing CR branch `%s'"
+                (plist-get forge-cp-agy--session :checkout-branch)))
   (let ((slug (read-string "Branch slug: "
                            (or (plist-get forge-cp-agy--session :branch-slug) "work"))))
     (unless (string-empty-p (string-trim slug))
@@ -722,7 +764,7 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
     (user-error "No active Antigravity dispatch session"))
   (let* ((session (copy-sequence forge-cp-agy--session))
          (ticket (plist-get session :ticket))
-         (repo (or (plist-get session :repo) (forge-cp-ticket-repo ticket)))
+         (issue-repo (or (forge-cp-ticket-repo ticket) (plist-get session :repo)))
          (num (forge-cp-ticket-number ticket))
          (use-wt (and (plist-get session :use-worktree)
                       (plist-get session :base-repo-path)))
@@ -761,12 +803,12 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
                   (erase-buffer)
                   (insert initial-prompt)
                   (goto-char (point-min))))))))
-    (if (and (plist-get session :include-comments) repo (integerp num))
+    (if (and (plist-get session :include-comments) issue-repo (integerp num))
         (progn
-          (message "forge-cp: fetching issue comments for %s#%d..." repo num)
+          (message "forge-cp: fetching issue comments for %s#%d..." issue-repo num)
           (let ((fetch-fn (or forge-cp-agy-fetch-issue-details-fn
                               #'forge-cp-github-fetch-issue-details-async)))
-            (funcall fetch-fn repo num open-editor)))
+            (funcall fetch-fn issue-repo num open-editor)))
       (funcall open-editor nil))))
 
 (transient-define-prefix forge-cp-agy-dispatch-menu ()
