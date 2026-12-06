@@ -375,7 +375,7 @@
                            :last-sync "12:28:53"))
          (err-gh-res (list :board-tickets nil :prs nil :issue-metadata nil
                            :project-title nil :project-url nil :notice nil
-                           :error "API rate limit exceeded for user ID 8894190."))
+                           :ok nil :error "API rate limit exceeded for user ID 8894190."))
          (after-err (forge-cp--update-cache-from-sync
                      good-cache err-gh-res (list wt-new) "12:29:53")))
     ;; Cached GitHub stories, titles, PRs, project title, and last good sync time survive!
@@ -395,11 +395,154 @@
                       (list :board-tickets (list t1) :prs (list pr1)
                             :issue-metadata nil :project-title "@roaur's Personal Backend"
                             :project-url "https://github.com/users/roaur/projects/1"
-                            :notice nil :error nil)
+                            :ok t :notice nil :error nil)
                       (list wt-new)
                       "12:35:00")))
       (should (null (plist-get recovered :error)))
       (should (equal (plist-get recovered :last-sync) "12:35:00")))))
+
+(ert-deftest forge-cp-test-cache-preserves-github-state-on-read-failures ()
+  "Scope, empty/malformed, and no-project responses never replace the last good board."
+  (let* ((t1 (forge-cp-ticket-create :id "roaur/app#42"
+                                     :short-id "app#42"
+                                     :repo "roaur/app"
+                                     :number 42
+                                     :title "Preserve the last good board"
+                                     :board-status "In Progress"))
+         (pr1 (forge-cp-cr-create :forge 'github
+                                  :ticket-id "roaur/app#42"
+                                  :repo "roaur/app"
+                                  :number 101
+                                  :title "Fix cache"
+                                  :status 'open))
+         (wt-old (forge-cp-worktree-create :repo "roaur/app"
+                                           :repo-root "/tmp/app"
+                                           :branch "gh-42/fix"
+                                           :path "/tmp/wt/app"
+                                           :dirty nil :ahead 0 :behind 0))
+         (wt-new (forge-cp-worktree-create :repo "roaur/app"
+                                           :repo-root "/tmp/app"
+                                           :branch "gh-42/fix"
+                                           :path "/tmp/wt/app"
+                                           :dirty t :ahead 1 :behind 0))
+         (status-options '(("Todo" . "opt_todo") ("In progress" . "opt_ip")))
+         (good-cache (list :board-tickets (list t1)
+                           :prs (list pr1)
+                           :issue-metadata (list t1)
+                           :backfill-metadata nil
+                           :worktrees (list wt-old)
+                           :project-id "PVT_1"
+                           :project-title "Control Plane"
+                           :project-url "https://github.com/users/roaur/projects/2"
+                           :status-field-id "PVTSSF_1"
+                           :status-options status-options
+                           :notice nil
+                           :error nil
+                           :last-sync "12:28:53"))
+         (failures
+          (list
+           (list :name "missing read:project scope"
+                 :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                 :project-id nil :project-title nil :error nil
+                 :notice "GitHub token missing read:project scope — run: gh auth refresh -s read:project"
+                 :expect-notice "read:project")
+           (list :name "empty data"
+                 :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                 :project-id nil :project-title nil :notice nil
+                 :error "GitHub returned no data (empty GraphQL response)"
+                 :expect-error "no data")
+           (list :name "malformed data"
+                 :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                 :project-id nil :project-title nil :notice nil
+                 :error "Failed to parse GitHub GraphQL JSON: unexpected token"
+                 :expect-error "Failed to parse")
+           (list :name "no-project response"
+                 :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                 :project-id nil :project-title nil :error nil
+                 :notice "No open personal GitHub Project v2 board found"
+                 :expect-notice "No open personal GitHub Project v2 board found")
+           (list :name "silent failure (no notice/error)"
+                 :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                 :project-id nil :project-title nil :notice nil :error nil
+                 :expect-error "preserving the last good board"))))
+    (dolist (res failures)
+      (let ((after (forge-cp--update-cache-from-sync
+                    good-cache res (list wt-new) "12:29:53")))
+        ;; The last good board and all GitHub-sourced state survive.
+        (should (equal (plist-get after :board-tickets) (list t1)))
+        (should (equal (plist-get after :prs) (list pr1)))
+        (should (equal (plist-get after :issue-metadata) (list t1)))
+        (should (equal (plist-get after :project-id) "PVT_1"))
+        (should (equal (plist-get after :project-title) "Control Plane"))
+        (should (equal (plist-get after :project-url)
+                       "https://github.com/users/roaur/projects/2"))
+        (should (equal (plist-get after :status-field-id) "PVTSSF_1"))
+        (should (equal (plist-get after :status-options) status-options))
+        (should (equal (plist-get after :last-sync) "12:28:53"))
+        ;; Local git worktree updates still flow through on a read failure.
+        (should (equal (plist-get after :worktrees) (list wt-new)))
+        ;; Every failure is surfaced as a notice or an error with actionable text.
+        (should (or (plist-get after :error) (plist-get after :notice)))
+        (when-let* ((expect-notice (plist-get res :expect-notice)))
+          (should (string-match-p expect-notice
+                                  (or (plist-get after :notice) ""))))
+        (when-let* ((expect-error (plist-get res :expect-error)))
+          (should (string-match-p expect-error
+                                  (or (plist-get after :error) ""))))))
+    ;; A clearly successful response replaces board data and stamps the sync.
+    (let ((emptied (forge-cp--update-cache-from-sync
+                    good-cache
+                    (list :ok t :board-tickets nil :prs nil :issue-metadata nil
+                          :project-id "PVT_1" :project-title "Control Plane"
+                          :project-url "https://github.com/users/roaur/projects/2"
+                          :status-field-id "PVTSSF_1"
+                          :status-options status-options
+                          :notice nil :error nil)
+                    (list wt-new) "12:35:00")))
+      (should (null (plist-get emptied :board-tickets)))
+      (should (null (plist-get emptied :prs)))
+      (should (null (plist-get emptied :error)))
+      (should (equal (plist-get emptied :last-sync) "12:35:00")))))
+
+(ert-deftest forge-cp-test-cache-first-run-read-failure-surfaces-error ()
+  "A first-run failure shows an empty board with a useful notice/error."
+  (dolist (res (list
+                (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                      :project-id nil :project-title nil :error nil
+                      :notice "GitHub token missing read:project scope — run: gh auth refresh -s read:project")
+                (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                      :project-id nil :project-title nil :notice nil
+                      :error "GitHub returned no data (empty GraphQL response)")))
+    (let ((cache (forge-cp--update-cache-from-sync nil res nil "12:29:53")))
+      (should (null (plist-get cache :board-tickets)))
+      (should (null (plist-get cache :prs)))
+      (should (null (plist-get cache :last-sync)))
+      (should (or (string-match-p "read:project" (or (plist-get cache :notice) ""))
+                  (string-match-p "no data" (or (plist-get cache :error) "")))))))
+
+(ert-deftest forge-cp-test-cache-failure-supersedes-stale-notice ()
+  "A fresh read failure never renders a stale notice alongside its error."
+  (let* ((prev (list :board-tickets nil :prs nil :issue-metadata nil
+                     :backfill-metadata nil :worktrees nil :project-id nil
+                     :project-title nil :project-url nil :status-field-id nil
+                     :status-options nil
+                     :notice "No open personal GitHub Project v2 board found"
+                     :error nil :last-sync "12:28:53"))
+         (err-res (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
+                        :project-id nil :project-title nil :notice nil
+                        :error "API rate limit exceeded"))
+         (silent-res (list :ok nil :board-tickets nil :prs nil
+                           :issue-metadata nil :project-id nil :project-title nil
+                           :notice nil :error nil)))
+    (let ((after (forge-cp--update-cache-from-sync prev err-res nil "12:29:53")))
+      (should (null (plist-get after :notice)))
+      (should (equal (plist-get after :error) "API rate limit exceeded"))
+      (should (equal (plist-get after :last-sync) "12:28:53")))
+    ;; A silent failure is not masked by the old notice either.
+    (let ((after (forge-cp--update-cache-from-sync prev silent-res nil "12:29:53")))
+      (should (null (plist-get after :notice)))
+      (should (string-match-p "did not return usable board data"
+                              (plist-get after :error))))))
 
 (provide 'forge-cp-core-test)
 ;;; forge-cp-core-test.el ends here
