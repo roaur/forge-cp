@@ -147,10 +147,12 @@ On WSL with Windows Antigravity Desktop, point this at
 
 (defcustom forge-cp-antigravity-default-mode 'plan
   "Default workflow mode for Antigravity dispatch.
-One of `plan', `grill', `boost', `implement', or `context'."
+One of `plan', `grill', `boost', `goal', `refine', `implement', or `context'."
   :type '(choice (const :tag "Plan first (/plan)" plan)
                  (const :tag "Interview first (/grill-me)" grill)
                  (const :tag "Deep plan & verify (/boost)" boost)
+                 (const :tag "Autonomous fleet (/goal)" goal)
+                 (const :tag "Refine / Spec (read-only)" refine)
                  (const :tag "Implement directly" implement)
                  (const :tag "Context only" context))
   :group 'forge-cp)
@@ -178,6 +180,38 @@ before displaying `*forge-control-plane*'.  Set to nil to open in the
 current workspace."
   :type '(choice (const :tag "Use current workspace" nil)
                  (string :tag "Workspace name"))
+  :group 'forge-cp)
+
+(defcustom forge-cp-worktree-workspace-initial-buffer 'dired
+  "Initial buffer opened when jumping to a CR's dedicated Doom workspace (`W').
+Either `dired' (worktree directory) or `magit-status'."
+  :type '(choice (const :tag "Dired at worktree root" dired)
+                 (const :tag "Magit status" magit-status))
+  :group 'forge-cp)
+
+(defcustom forge-cp-modeline-show-when-clear nil
+  "When non-nil, show `[forge-cp ✓]' in the modeline even when attention is 0.
+When nil (default), the global modeline badge is hidden when all clear."
+  :type 'boolean
+  :group 'forge-cp)
+
+(defcustom forge-cp-modeline-use-global-mode-string t
+  "When non-nil, `forge-cp-modeline-mode' appends to `global-mode-string'.
+Both `doom-modeline' (via `misc-info') and vanilla Emacs mode-line display
+`global-mode-string' automatically across all windows and workspaces."
+  :type 'boolean
+  :group 'forge-cp)
+
+(defcustom forge-cp-dashboard-key "SPC g p"
+  "Keybinding hint displayed next to the `forge-cp' Doom dashboard entry."
+  :type 'string
+  :group 'forge-cp)
+
+(defcustom forge-cp-batch-report-display 'on-failure
+  "When to open `*forge-cp-batch-report*' after a parallel fleet dispatch."
+  :type '(choice (const :tag "Only when any item fails" on-failure)
+                 (const :tag "Always show after batch dispatch" always)
+                 (const :tag "Echo-area summary only" never))
   :group 'forge-cp)
 
 (defcustom forge-cp-auto-transition-on-dispatch t
