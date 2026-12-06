@@ -147,6 +147,7 @@
          (res (forge-cp-github-parse-response json))
          (prs (plist-get res :prs)))
     (should (null (plist-get res :error)))
+    (should (plist-get res :ok))
     (should (null (plist-get res :notice)))
     (should (equal (plist-get res :project-title) "Roadmap"))
     (should (= (length (plist-get res :board-tickets)) 1))
@@ -195,6 +196,7 @@
           }")
          (res (forge-cp-github-parse-response json)))
     (should (null (plist-get res :error)))
+    (should-not (plist-get res :ok))
     (should (string-match-p "read:project" (plist-get res :notice)))
     (should (= (length (plist-get res :prs)) 1))))
 
@@ -211,6 +213,7 @@
           }")
          (res (forge-cp-github-parse-response json)))
     (should (null (plist-get res :error)))
+    (should-not (plist-get res :ok))
     (should (string-match-p "SAML enforcement" (plist-get res :notice)))))
 
 (ert-deftest forge-cp-test-backfill-negative-cache ()
@@ -424,8 +427,10 @@
          (ok-res (forge-cp-github-parse-response ok-json))
          (missing-res (forge-cp-github-parse-response missing-json)))
     (should (equal (plist-get ok-res :project-title) "Pinned Board"))
+    (should (plist-get ok-res :ok))
     (should (null (plist-get ok-res :notice)))
     (should (null (plist-get missing-res :error)))
+    (should-not (plist-get missing-res :ok))
     (should (equal (plist-get missing-res :notice)
                    "GitHub Project v2 #4 not found"))))
 
@@ -691,6 +696,7 @@
          (tkt (car (plist-get res :board-tickets)))
          (off-tkt (car (plist-get res :issue-metadata))))
     (should (null (plist-get res :error)))
+    (should (plist-get res :ok))
     (should (equal (plist-get res :project-id) "PVT_kwHO123"))
     (should (equal (plist-get res :status-field-id) "PVTSSF_status"))
     (should (equal (plist-get res :status-options)
@@ -704,7 +710,7 @@
     ;; Cache update preserves project metadata across transient GitHub errors.
     (let* ((cache1 (forge-cp--update-cache-from-sync nil res nil "10:00:00"))
            (cache2 (forge-cp--update-cache-from-sync
-                    cache1 (list :error "rate limit") nil "10:01:00")))
+                    cache1 (list :ok nil :error "rate limit") nil "10:01:00")))
       (should (equal (plist-get cache1 :project-id) "PVT_kwHO123"))
       (should (equal (plist-get cache2 :project-id) "PVT_kwHO123"))
       (should (equal (plist-get cache2 :status-field-id) "PVTSSF_status"))
@@ -857,6 +863,126 @@
     (should (equal (plist-get res :status-field-id) "PVTSSF_9"))
     (should (equal (plist-get res :status-options)
                    '(("Backlog" . "opt_b") ("Done" . "opt_d"))))))
+
+(defconst forge-cp-test--empty-project-json
+  "{\"data\":{\"viewer\":{\"login\":\"roaur\",\"projectsV2\":{\"nodes\":[{\"number\":2,\"title\":\"Control Plane\",\"closed\":false,\"url\":\"https://github.com/users/roaur/projects/2\",\"items\":{\"nodes\":[]}}]}},\"recentPRs\":{\"nodes\":[]}}}"
+  "Minimal ControlPlaneSync response with a resolved, empty Project v2 board.")
+
+(ert-deftest forge-cp-test-github-parse-response-read-failures ()
+  "Empty/malformed, scope, no-project, and parse failures are `:ok' nil."
+  ;; Empty response, `data: null', and `data: {}' all carry a useful error.
+  (dolist (json (list "{}"
+                      "{\"data\": null}"
+                      "{\"data\": {}}"))
+    (let ((res (forge-cp-github-parse-response json)))
+      (should-not (plist-get res :ok))
+      (should (stringp (plist-get res :error)))
+      (should (string-match-p "no data" (plist-get res :error)))))
+  ;; Unparsable JSON hits the parse-error branch.
+  (let ((res (forge-cp-github-parse-response "not-json")))
+    (should-not (plist-get res :ok))
+    (should (string-match-p "Failed to parse" (plist-get res :error))))
+  ;; A top-level API error object surfaces its message, not a generic "no data".
+  (let ((res (forge-cp-github-parse-response "{\"message\": \"Bad credentials\"}")))
+    (should-not (plist-get res :ok))
+    (should (string-match-p "GitHub API error: Bad credentials"
+                            (plist-get res :error))))
+  ;; Scope failure keeps the actionable notice instead of an error.
+  (let ((res (forge-cp-github-parse-response
+              "{\"errors\":[{\"type\":\"INSUFFICIENT_SCOPES\",\"message\":\"missing read:project\"}]}")))
+    (should-not (plist-get res :ok))
+    (should (string-match-p "read:project" (plist-get res :notice))))
+  ;; Valid data with no project node is a no-project read failure.
+  (let ((res (forge-cp-github-parse-response
+              "{\"data\":{\"viewer\":{\"login\":\"roaur\",\"projectsV2\":{\"nodes\":[]}},\"recentPRs\":{\"nodes\":[]}}}")))
+    (should-not (plist-get res :ok))
+    (should (string-match-p "No open personal GitHub Project v2 board found"
+                            (plist-get res :notice))))
+  ;; A real project node with zero items is a legitimate empty board.
+  (let ((res (forge-cp-github-parse-response forge-cp-test--empty-project-json)))
+    (should (plist-get res :ok))
+    (should (null (plist-get res :error)))
+    (should (null (plist-get res :notice)))
+    (should (equal (plist-get res :project-title) "Control Plane"))
+    (should (null (plist-get res :board-tickets)))))
+
+(ert-deftest forge-cp-test-github-partial-warning-with-valid-project-is-ok ()
+  "Non-fatal partial GraphQL errors keep a resolved board as a successful read."
+  (let* ((json (concat (substring forge-cp-test--empty-project-json 0 -1)
+                       ",\"errors\":[{\"type\":\"FORBIDDEN\",\"message\":\"Resource protected by organization SAML enforcement.\"}]}"))
+         (res (forge-cp-github-parse-response json)))
+    (should (plist-get res :ok))
+    (should (null (plist-get res :error)))
+    (should (string-match-p "GitHub partial warning: .*SAML enforcement"
+                            (plist-get res :notice)))
+    (should (equal (plist-get res :project-title) "Control Plane"))))
+
+(ert-deftest forge-cp-test-github-fetch-async-ok-contract ()
+  "Every fetch-async failure branch returns `:ok' nil; success propagates `:ok'."
+  (let ((result nil))
+    (cl-labels
+        ((run (proc-res)
+           (setq result nil)
+           (cl-letf (((symbol-function 'forge-cp-github--run-graphql-async)
+                      (lambda (_query callback) (funcall callback proc-res))))
+             (forge-cp-github-fetch-async (lambda (res) (setq result res))))
+           result))
+      ;; Process-level failure.
+      (should-not (plist-get (run (list :exit-code 127 :stdout "" :stderr ""
+                                       :error "boom")) :ok))
+      ;; Authentication failure.
+      (let ((auth (run (list :exit-code 1 :stdout "" :stderr "gh: not logged in"
+                             :error nil))))
+        (should-not (plist-get auth :ok))
+        (should (string-match-p "auth login" (plist-get auth :error))))
+      ;; Scope failure (stderr fallback) keeps the actionable notice.
+      (let ((scope (run (list :exit-code 1 :stdout "" :stderr "read:project scope missing"
+                              :error nil))))
+        (should-not (plist-get scope :ok))
+        (should (string-match-p "read:project" (plist-get scope :notice))))
+      ;; Generic gh failure.
+      (should-not (plist-get (run (list :exit-code 1 :stdout "" :stderr "unknown"
+                                       :error nil)) :ok))
+      ;; A successful parse propagates `:ok' t and clears error/notice.
+      (let ((ok-res (run (list :exit-code 0 :stdout forge-cp-test--empty-project-json
+                               :stderr "" :error nil))))
+        (should (plist-get ok-res :ok))
+        (should (null (plist-get ok-res :error)))
+        (should (equal (plist-get ok-res :project-title) "Control Plane"))))))
+
+(ert-deftest forge-cp-test-github-fetch-async-enrichment-gated-by-ok ()
+  "PR enrichment runs only for `:ok' successful reads, never read failures."
+  (let* ((payload
+          "{\"data\":{\"viewer\":{\"login\":\"roaur\",\"projectsV2\":{\"nodes\":[{\"number\":2,\"title\":\"Board\",\"closed\":false,\"url\":\"https://github.com/users/roaur/projects/2\",\"items\":{\"nodes\":[{\"isArchived\":false,\"fieldValueByName\":{\"name\":\"In Progress\"},\"content\":{\"__typename\":\"Issue\",\"number\":7,\"title\":\"Story\",\"url\":\"https://github.com/roaur/app/issues/7\",\"state\":\"OPEN\",\"repository\":{\"nameWithOwner\":\"roaur/app\"},\"closedByPullRequestsReferences\":{\"nodes\":[{\"number\":99,\"title\":\"PR\",\"url\":\"https://github.com/roaur/app/pull/99\",\"state\":\"OPEN\",\"repository\":{\"nameWithOwner\":\"roaur/app\"}}]},\"timelineItems\":{\"nodes\":[]}}}]}}]}},\"recentPRs\":{\"nodes\":[]}}}")
+         (scope-json
+          (concat (substring payload 0 -1)
+                  ",\"errors\":[{\"type\":\"INSUFFICIENT_SCOPES\",\"message\":\"missing read:project\"}]}"))
+         (enrich-called nil)
+         (result nil))
+    (cl-labels
+        ((run (proc-res)
+           (setq result nil enrich-called nil)
+           (cl-letf (((symbol-function 'forge-cp-github--run-graphql-async)
+                      (lambda (_query callback) (funcall callback proc-res)))
+                     ((symbol-function 'forge-cp-github-enrich-prs-async)
+                      (lambda (_keys callback)
+                        (setq enrich-called t)
+                        (funcall callback nil))))
+             (forge-cp-github-fetch-async (lambda (res) (setq result res))))
+           (list result enrich-called)))
+      ;; Successful read with a board stub PR: enrichment is attempted.
+      (let* ((ok (run (list :exit-code 0 :stdout payload :stderr "" :error nil)))
+             (ok-res (car ok)))
+        (should (plist-get ok-res :ok))
+        (should (equal (plist-get ok-res :unenriched-pr-keys)
+                       '(("roaur/app" . 99))))
+        (should (cadr ok)))
+      ;; Scope read failure with the same payload: no enrichment, `:ok' nil.
+      (let* ((scope (run (list :exit-code 0 :stdout scope-json :stderr "" :error nil)))
+             (scope-res (car scope)))
+        (should-not (plist-get scope-res :ok))
+        (should (string-match-p "read:project" (plist-get scope-res :notice)))
+        (should-not (cadr scope))))))
 
 (provide 'forge-cp-github-test)
 ;;; forge-cp-github-test.el ends here

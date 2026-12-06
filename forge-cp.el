@@ -250,11 +250,18 @@ off-board ticket not yet in `:board-tickets', inserts it into `:board-tickets'."
 
 (defun forge-cp--update-cache-from-sync (prev-cache gh-res git-wts sync-time)
   "Merge sync results GH-RES and GIT-WTS into PREV-CACHE at SYNC-TIME.
-When GH-RES contains `:error', preserves cached GitHub board tickets, PRs,
-issue metadata, project metadata, and last successful sync timestamp while
-still updating local `:worktrees' and surfacing `:error'."
-  (let ((gh-err (plist-get gh-res :error)))
-    (if gh-err
+Only replaces GitHub-sourced data on a clearly successful read, i.e. when
+GH-RES has a non-nil `:ok'.  Scope errors, empty/malformed data, and
+no-project responses are read failures: preserve cached board tickets, PRs,
+issue/project metadata, and the last successful sync timestamp while still
+updating local `:worktrees' and surfacing `:notice' / `:error'.  A read
+failure supersedes any stale header notice; one with neither a notice nor an
+error gets a synthesized error so the board is never silently stale."
+  (let* ((gh-err (plist-get gh-res :error))
+         (gh-ok (plist-get gh-res :ok))
+         (notice (plist-get gh-res :notice))
+         (failed-p (or gh-err (not gh-ok))))
+    (if failed-p
         (list :board-tickets (plist-get prev-cache :board-tickets)
               :prs (plist-get prev-cache :prs)
               :issue-metadata (plist-get prev-cache :issue-metadata)
@@ -265,10 +272,11 @@ still updating local `:worktrees' and surfacing `:error'."
               :project-url (plist-get prev-cache :project-url)
               :status-field-id (plist-get prev-cache :status-field-id)
               :status-options (plist-get prev-cache :status-options)
-              :notice (or (plist-get gh-res :notice)
-                          (plist-get prev-cache :notice))
-              :error gh-err
-              :last-sync (or (plist-get prev-cache :last-sync) sync-time))
+              :notice notice
+              :error (or gh-err
+                         (unless notice
+                           "GitHub sync did not return usable board data; preserving the last good board"))
+              :last-sync (plist-get prev-cache :last-sync))
       (list :board-tickets (plist-get gh-res :board-tickets)
             :prs (plist-get gh-res :prs)
             :issue-metadata (plist-get gh-res :issue-metadata)
@@ -321,7 +329,7 @@ Never starts overlapping refresh cycles."
                       git-wts
                       (format-time-string "%H:%M:%S")))
                (let* ((tickets (forge-cp--build-and-render nil))
-                      (missing-ids (and (null (plist-get gh-res :error))
+                      (missing-ids (and (plist-get gh-res :ok)
                                         (forge-cp--collect-placeholder-issue-ids tickets))))
                  (if (null missing-ids)
                      (setq forge-cp--refresh-in-flight nil)

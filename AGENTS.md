@@ -33,9 +33,9 @@ Each production module has a standalone ERT suite under `test/` (runnable indivi
 
 | Production Module | Test Suite | Scope Covered |
 |---|---|---|
-| `forge-cp-core.el` (+ sync cache) | `test/forge-cp-core-test.el` | Remote URL parsing, ticket ID extraction, branch formatting, pure joiner, checklists, timestamps, `forge-cp--update-cache-from-sync` (`forge-cp-test-cache-preserves-github-state-on-error`) |
+| `forge-cp-core.el` (+ sync cache) | `test/forge-cp-core-test.el` | Remote URL parsing, ticket ID extraction, branch formatting, pure joiner, checklists, timestamps, `forge-cp--update-cache-from-sync` (`:ok`-gated cache preservation on errors and scope/empty/no-project read failures, first-run failures) |
 | `forge-cp-git.el` | `test/forge-cp-git-test.el` | Git worktree, status, diffstat, and commit porcelain parsers |
-| `forge-cp-github.el` | `test/forge-cp-github-test.el` | GraphQL normalization, partial scope errors, backfill cache, Tier-2 PR parsers, open issues, issue creation, Project v2 payloads |
+| `forge-cp-github.el` | `test/forge-cp-github-test.el` | GraphQL normalization (`:ok` success contract, empty/malformed & no-project read failures, `fetch-async` failure branches), partial scope errors, backfill cache, Tier-2 PR parsers, open issues, issue creation, Project v2 payloads |
 | `forge-cp-pane.el` | `test/forge-cp-pane-test.el` | Right-pane discovery/display, `ghostel` shell/agent role separation, agent status radar, focus waiting-clear, `on-start` callback |
 | `forge-cp-compose.el` | `test/forge-cp-compose-test.el` | `*forge-cp-compose*` submit/cancel, empty-body guard, right-pane vs `'global` window restoration, `forge-cp-inspect--open-compose` alias |
 | `forge-cp-agy-state.el` | `test/forge-cp-agy-state-test.el` | Antigravity hook JSON reader, `/mnt/` case normalization, alert acking, change hook & poll |
@@ -129,6 +129,7 @@ Module-local test seams (unbound in production, bound via `let` in ERT tests): `
   - Suppress `evil-snipe-local-mode` and `evil-snipe-override-local-mode` (and add to `evil-snipe-disabled-modes`) in `forge-control-plane-mode` and `forge-cp-inspect-mode` so `s`/`S` bindings are not hijacked.
   - Preserve global Evil `[`/`]` prefixes: bind attention cycling to `]!` / `[!`, never bare `[` or `]`.
 - **Board Status Classification**: `forge-cp-ticket-todo-p` (`forge-cp-core.el`) treats both `"todo"` and `"backlog"` (case-insensitive) as the `[todo]` KPI slice.
+- **Sync Success Contract**: normalized `ControlPlaneSync` responses (`forge-cp-github-parse-response` / `forge-cp-github-fetch-async`) carry an explicit `:ok`.  `forge-cp--update-cache-from-sync` replaces board/PR/issue/project data **only** when `:ok` is non-nil.  Scope errors, empty/malformed data, no-project, and process/parse failures are read failures (`:ok` nil): the last good board, metadata, and last successful sync timestamp are preserved, local `:worktrees` still refresh, and a notice/error is surfaced (a fresh failure supersedes any stale header notice).  A resolved Project v2 node with zero items is a legitimate empty board (`:ok` t).
 
 ## 5. Checklist for Adding or Renaming a `.el` Module
 
@@ -157,3 +158,45 @@ Live-reload inside a running Emacs session after editing a feature worktree:
 (add-to-list 'load-path "/path/to/worktree")
 (forge-cp-reload)
 ```
+
+## 7. Worktree Conventions
+
+One managed worktree per ticket; never edit the base clone while a ticket is
+in flight.  The dispatch workflow ([docs/ticket-workflow.md](docs/ticket-workflow.md)
+§4) and the global environment notes (`~/.config/opencode/AGENTS.md`) are the
+authoritative sources; this section is the repo-level summary.
+
+- **Branch**: `gh-<N>/<slug>` (e.g. `gh-42/fix-cache-preserve-last-good-board`).
+  Other feature branches (`feat/…`, `fix/…`) follow the same one-ticket rule.
+- **Directory**: `C:\Users\roman\git\worktrees\<repo>\gh-<N>-<slug>`
+  (WSL: `/mnt/c/Users/roman/git/worktrees/<repo>/gh-<N>-<slug>`), i.e. the
+  sibling `worktrees/` pool next to the base clone (`…/git/worktrees/` vs
+  `…/git/<repo>/`), matching `forge-cp-worktree-root` (`~/git/worktrees`).
+  Slashes in the branch name become dashes in the directory name.
+- **Base**: always `origin/main`, refreshed first (`git fetch origin main`).
+  The base clone often carries unrelated uncommitted work, so do not branch
+  from its checked-out HEAD.
+- **Project board**: link the ticket branch with
+  `gh issue develop <N> --repo roaur/forge-cp --name <branch> --base main`;
+  this creates the remote branch and attaches it as a linked branch in the
+  Project v2 item's Development section.  From a Windows-created worktree
+  the command prints a benign `failed to run git: not a git repository` local
+  error (WSL cannot resolve the Windows `.git` path) but the remote branch
+  and link are still created — verify with `gh issue develop --list <N>`.
+  Move status with `gh project item-edit` (options: `Backlog`, `Ready`,
+  `In progress`, `In review`, `Done`).
+- **Push / PR**: agents keep commits local and never push or open a PR unless
+  asked (ticket workflow §4 "Brief rules").  The human reviews in `forge-cp`
+  and decides when to push from Magit / the worktree.
+- **Windows + WSL gotchas**:
+  - A worktree created by Windows Git has a `.git` file containing a Windows
+    path (`C:/…`); WSL `git` cannot resolve it.  Run `git` commands from
+    Windows PowerShell; `gh` (HTTPS) works from WSL for API/board operations.
+  - If the 1Password SSH agent is locked, SSH fetch/push fails with
+    `sign_and_send_pubkey: signing failed …`.  Unlock 1Password, or push over
+    HTTPS with a `gh auth token` (`x-access-token`) fallback.
+  - Git for Windows has `core.autocrlf=true`; WSL sees whole-file diffs for
+    CRLF checkouts.  Normalize carried-over files to LF before committing
+    from WSL.
+- **Cleanup**: `git worktree remove <path>` when landed; `git worktree prune`
+  clears stale/prunable administrative entries.

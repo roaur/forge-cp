@@ -406,9 +406,14 @@ Invokes CALLBACK with `(:exit-code INT :stdout STR :stderr STR :error STR)'."
 
 (defun forge-cp-github-parse-response (json-string)
   "Parse raw GraphQL JSON-STRING from `ControlPlaneSync'.
-Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
+Returns plist containing `:ok', `:board-tickets', `:prs', `:issue-metadata',
 `:unenriched-pr-keys', `:project-id', `:project-title', `:project-url',
-`:status-field-id', `:status-options', `:notice', and `:error'."
+`:status-field-id', `:status-options', `:notice', and `:error'.
+`:ok' is non-nil only on a clearly successful read: the response contains a
+usable `data' object with a resolved Project v2 board node, and no fatal or
+scope error (non-fatal partial warnings are allowed).  Empty/malformed data,
+no-project, scope, and parse failures are read failures (`:ok' nil) so the
+cache keeps the last good board."
   (condition-case err
       (let* ((parsed (json-parse-string json-string
                                         :object-type 'alist
@@ -435,6 +440,7 @@ Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
                errors))
              (notice nil)
              (fatal-error nil)
+             (ok nil)
              (board-tickets nil)
              (prs nil)
              (issue-metadata nil)
@@ -458,7 +464,20 @@ Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
                 (format "GitHub partial warning: %s"
                         (mapconcat (lambda (e) (or (alist-get 'message e) "GraphQL error"))
                                    non-project-404-errors "; ")))))
-        (when data
+        ;; Empty or malformed payloads are read failures, not an empty board.
+        ;; Leave scope and partial-warning notices as the (non-fatal) explanation.
+        (when (and (null fatal-error) (null notice)
+                   (or (null data) (not (listp data))))
+          (let ((api-message (alist-get 'message parsed)))
+            (setq fatal-error
+                  (cond
+                   ((and (stringp api-message) (not (string-empty-p api-message)))
+                    (format "GitHub API error: %s" api-message))
+                   ((null data)
+                    "GitHub returned no data (empty GraphQL response)")
+                   (t
+                    "GitHub returned malformed data (expected a JSON object)")))))
+        (when (and data (listp data))
           ;; 1. Parse Project v2 board items (supports both `projectV2' and `projectsV2').
           (let* ((viewer (alist-get 'viewer data))
                  (direct-project (alist-get 'projectV2 viewer))
@@ -468,7 +487,8 @@ Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
                               (forge-cp-github--select-project projects))))
             (if project
                 (progn
-                  (setq project-id (alist-get 'id project)
+                  (setq ok t
+                        project-id (alist-get 'id project)
                         project-title (alist-get 'title project)
                         project-url (alist-get 'url project))
                   (when-let* ((status-field (alist-get 'field project)))
@@ -550,7 +570,8 @@ Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
                 (push key unenriched-pr-keys)))
             (setq unenriched-pr-keys (nreverse unenriched-pr-keys))))
 
-        (list :board-tickets (nreverse board-tickets)
+        (list :ok (and ok (null fatal-error) (not scope-error-p) t)
+              :board-tickets (nreverse board-tickets)
               :prs (nreverse prs)
               :issue-metadata (nreverse issue-metadata)
               :unenriched-pr-keys unenriched-pr-keys
@@ -562,7 +583,8 @@ Returns plist containing `:board-tickets', `:prs', `:issue-metadata',
               :notice notice
               :error fatal-error))
     (error
-     (list :board-tickets nil
+     (list :ok nil
+           :board-tickets nil
            :prs nil
            :issue-metadata nil
            :unenriched-pr-keys nil
@@ -636,7 +658,10 @@ PR-KEYS is a list of `(\"owner/repo\" . NUMBER)' pairs not already in
 (defun forge-cp-github-fetch-async (callback)
   "Fetch personal GitHub Project v2 board and recent PRs asynchronously.
 Automatically enriches any visible board-linked PRs not already covered by
-`recentPRs', then invokes CALLBACK with the normalized response plist."
+`recentPRs', then invokes CALLBACK with the normalized response plist.
+Every response carries an explicit `:ok': non-nil only when a usable Project
+v2 board was parsed.  Process, authentication, scope, and parse failures all
+return `:ok' nil so the orchestrator preserves the last good board."
   (forge-cp-github--run-graphql-async
    (forge-cp-github--build-graphql-query forge-cp-github-project-number)
    (lambda (res)
@@ -646,14 +671,14 @@ Automatically enriches any visible board-linked PRs not already covered by
            (stderr (string-trim (or (plist-get res :stderr) ""))))
        (cond
         (proc-err
-         (funcall callback (list :board-tickets nil :prs nil :issue-metadata nil
+         (funcall callback (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
                                  :project-id nil :project-title nil :project-url nil
                                  :status-field-id nil :status-options nil
                                  :notice nil :error proc-err)))
         ((and (not (string-empty-p stdout))
               (string-prefix-p "{" stdout))
          (let* ((parsed (forge-cp-github-parse-response stdout))
-                (unenriched (and (null (plist-get parsed :error))
+                (unenriched (and (plist-get parsed :ok)
                                  (plist-get parsed :unenriched-pr-keys))))
            (if (null unenriched)
                (funcall callback parsed)
@@ -672,7 +697,7 @@ Automatically enriches any visible board-linked PRs not already covered by
              (string-match-p "HTTP 401" stderr)
              (string-match-p "authentication" (downcase stderr)))
          (funcall callback
-                  (list :board-tickets nil :prs nil :issue-metadata nil
+                  (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
                         :project-id nil :project-title nil :project-url nil
                         :status-field-id nil :status-options nil
                         :notice nil
@@ -680,14 +705,14 @@ Automatically enriches any visible board-linked PRs not already covered by
         ((or (string-match-p "read:project" stderr)
              (string-match-p "INSUFFICIENT_SCOPES" stderr))
          (funcall callback
-                  (list :board-tickets nil :prs nil :issue-metadata nil
+                  (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
                         :project-id nil :project-title nil :project-url nil
                         :status-field-id nil :status-options nil
                         :notice "GitHub token missing read:project scope — run: gh auth refresh -s read:project"
                         :error nil)))
         (t
          (funcall callback
-                  (list :board-tickets nil :prs nil :issue-metadata nil
+                  (list :ok nil :board-tickets nil :prs nil :issue-metadata nil
                         :project-id nil :project-title nil :project-url nil
                         :status-field-id nil :status-options nil
                         :notice nil
