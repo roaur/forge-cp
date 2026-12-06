@@ -3565,16 +3565,19 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
                                           :branch "core-14/integrate" :path "/tmp/wt/core-14"))
          (wt-15 (forge-cp-worktree-create :repo "roaur/app" :repo-root "/tmp/app"
                                           :branch "gh-15/done" :path "/tmp/wt/gh-15"))
+         ;; Leftover no-PR worktree on Done #15 must not resurrect Done ticket either.
+         (wt-15-nopr (forge-cp-worktree-create :repo "roaur/app" :repo-root "/tmp/app"
+                                               :branch "gh-15/cleanup" :path "/tmp/wt/gh-15-cleanup"))
          (forge-cp-tracker-repo nil)
          (tickets-active (forge-cp-build-tickets
                           (list t-bl-idle t-bl-wt t-bl-pr t-bl-reopened t-bl-xorg t-done)
                           (list pr-12-merged pr-12-open pr-13-closed pr-15-merged)
-                          (list wt-11 wt-13 wt-14 wt-15)
+                          (list wt-11 wt-13 wt-14 wt-15 wt-15-nopr)
                           nil))
          (tickets-with-todo (forge-cp-build-tickets
                              (list t-bl-idle t-bl-wt t-bl-pr t-bl-reopened t-bl-xorg t-done)
                              (list pr-12-merged pr-12-open pr-13-closed pr-15-merged)
-                             (list wt-11 wt-13 wt-14 wt-15)
+                             (list wt-11 wt-13 wt-14 wt-15 wt-15-nopr)
                              t)))
     ;; Default active board: unstarted #10 and Done #15 hidden; all started Backlog items visible.
     (should (equal (mapcar #'forge-cp-ticket-id tickets-active)

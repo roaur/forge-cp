@@ -1005,7 +1005,9 @@ solely for merged/closed PRs."
                               (forge-cp-worktree-branch wt)
                               (forge-cp-worktree-repo wt)
                               active-tickets)))
-                    (when tid
+                    (when (and tid
+                               (or (gethash tid ticket-map)
+                                   (not (string= (or (gethash tid board-status-map) "") "done"))))
                       (let ((tkt (or (gethash tid ticket-map)
                                      (surface-ticket tid)))
                             (synth-cr
