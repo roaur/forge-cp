@@ -33,6 +33,7 @@
 (defvar magit-display-buffer-function)
 (defvar doom-real-buffer-modes)
 (defvar evil-normal-state-map)
+(defvar evil-snipe-disabled-modes)
 (defvar persp-mode)
 (defvar +workspace--last)
 (defvar +workspaces-main)
@@ -53,6 +54,8 @@
 (declare-function centaur-tabs-local-mode "centaur-tabs" (&optional arg))
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function evil-set-initial-state "evil-core" (mode state))
+(declare-function evil-snipe-local-mode "evil-snipe" (&optional arg))
+(declare-function evil-snipe-override-local-mode "evil-snipe" (&optional arg))
 (declare-function vi-tilde-fringe-mode "vi-tilde-fringe" (&optional arg))
 
 ;;;; Constants & Buffer-Local State
@@ -103,8 +106,12 @@
   "Non-nil when \"Todo\" board stories are included in the view.")
 
 (defvar-local forge-cp-ui--active-filter nil
-  "Active KPI filter: nil (all), `'attention', `'ci-fail', `'ready',
-`'active', or `'todo'.")
+  "Primary active KPI filter symbol, or nil for all.
+Kept in sync with `forge-cp-ui--active-filters'.")
+
+(defvar-local forge-cp-ui--active-filters nil
+  "List of active composable KPI filter symbols:
+`'attention', `'ci-fail', `'ready', `'active', `'todo'.")
 
 (defvar-local forge-cp-ui--repo-filter nil
   "Active repository filter (\"owner/repo\" or short name), or nil for all repos.")
@@ -1324,56 +1331,62 @@ Returns plist `(:label STRING :face FACE :priority INT :terminal BOOL)'."
              ""))))
     ""))
 
+(defun forge-cp-ui--effective-filters ()
+  "Return normalized list of active KPI filter symbols."
+  (cond
+   (forge-cp-ui--active-filters
+    (cl-remove-if-not (lambda (s) (memq s '(attention ci-fail ready active todo)))
+                      forge-cp-ui--active-filters))
+   ((memq forge-cp-ui--active-filter '(attention ci-fail ready active todo))
+    (list forge-cp-ui--active-filter))
+   (t nil)))
+
+(defun forge-cp-ui--normalize-filter-list (filter)
+  "Normalize FILTER (nil, `'all', symbol, or list) into a list of slice symbols."
+  (let ((raw (cond
+              ((or (null filter) (eq filter 'all)) nil)
+              ((symbolp filter) (list filter))
+              ((listp filter) filter)
+              (t nil))))
+    (cl-remove-if-not (lambda (s) (memq s '(attention ci-fail ready active todo)))
+                      raw)))
+
 (defun forge-cp-ui-filter-tickets (tickets filter &optional repo-filter)
-  "Return filtered copy of TICKETS matching KPI FILTER and optional REPO-FILTER."
-  (let ((kpi-active (and filter (not (eq filter 'all))))
-        (repo-active (and (stringp repo-filter) (not (string-empty-p repo-filter)))))
-    (cond
-     ((and (not kpi-active) (not repo-active))
-      tickets)
-     ((eq filter 'todo)
+  "Return filtered copy of TICKETS matching FILTER and optional REPO-FILTER.
+FILTER may be nil, `'all', a single slice symbol, or a list of slice symbols
+\(combined with logical AND)."
+  (let* ((slices (forge-cp-ui--normalize-filter-list filter))
+         (has-todo-slice (memq 'todo slices))
+         (cr-slices (remq 'todo slices))
+         (repo-active (and (stringp repo-filter) (not (string-empty-p repo-filter)))))
+    (if (and (null slices) (not repo-active))
+        tickets
       (let ((out nil))
         (dolist (tkt tickets)
-          (when (forge-cp-ticket-todo-p tkt)
-            (if (not repo-active)
-                (push (copy-forge-cp-ticket tkt) out)
-              (let* ((crs (forge-cp-ticket-crs tkt))
-                     (matched-crs
-                      (cl-remove-if-not
-                       (lambda (cr)
-                         (forge-cp-ui--repo-matches-p (forge-cp-cr-repo cr) repo-filter))
-                       crs)))
-                (cond
-                 (matched-crs
-                  (let ((copy (copy-forge-cp-ticket tkt)))
-                    (setf (forge-cp-ticket-crs copy) matched-crs)
-                    (push copy out)))
-                 ((forge-cp-ui--repo-matches-p (forge-cp-ticket-repo tkt) repo-filter)
-                  (push (copy-forge-cp-ticket tkt) out)))))))
-        (nreverse out)))
-     (t
-      (let ((out nil))
-        (dolist (tkt tickets)
-          (let* ((crs (forge-cp-ticket-crs tkt))
-                 (matched-crs
-                  (cl-remove-if-not
-                   (lambda (cr)
-                     (and (or (not kpi-active)
-                              (forge-cp-ui--cr-matches-filter-p cr filter))
-                          (or (not repo-active)
-                              (forge-cp-ui--repo-matches-p (forge-cp-cr-repo cr) repo-filter))))
-                   crs)))
-            (cond
-             (matched-crs
-              (let ((copy (copy-forge-cp-ticket tkt)))
-                (setf (forge-cp-ticket-crs copy) matched-crs)
-                (push copy out)))
-             ((and (null crs)
-                   (not kpi-active)
-                   repo-active
-                   (forge-cp-ui--repo-matches-p (forge-cp-ticket-repo tkt) repo-filter))
-              (push (copy-forge-cp-ticket tkt) out)))))
-        (nreverse out))))))
+          (when (or (not has-todo-slice) (forge-cp-ticket-todo-p tkt))
+            (let* ((crs (forge-cp-ticket-crs tkt))
+                   (matched-crs
+                    (cl-remove-if-not
+                     (lambda (cr)
+                       (and (cl-every (lambda (s)
+                                        (forge-cp-ui--cr-matches-filter-p cr s))
+                                      cr-slices)
+                            (or (not repo-active)
+                                (forge-cp-ui--repo-matches-p
+                                 (forge-cp-cr-repo cr) repo-filter))))
+                     crs)))
+              (cond
+               (matched-crs
+                (let ((copy (copy-forge-cp-ticket tkt)))
+                  (setf (forge-cp-ticket-crs copy) matched-crs)
+                  (push copy out)))
+               ((and (null cr-slices)
+                     (or (null crs) has-todo-slice)
+                     (or (not repo-active)
+                         (forge-cp-ui--repo-matches-p
+                          (forge-cp-ticket-repo tkt) repo-filter)))
+                (push (copy-forge-cp-ticket tkt) out))))))
+        (nreverse out)))))
 
 (defun forge-cp-ui--compute-repo-summaries (tickets)
   "Compute per-repository summary plists across TICKETS for the header strip.
@@ -1584,9 +1597,12 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
      pipe-body
      "\n")))
 
-(defun forge-cp-ui--make-kpi-pill (label slice face)
+(defun forge-cp-ui--make-kpi-pill (label slice face &optional active-p)
   "Create interactive KPI badge string for SLICE with FACE."
-  (let ((active-p (eq forge-cp-ui--active-filter slice))
+  (let ((is-active (if (eq slice 'all)
+                       active-p
+                     (or active-p
+                         (memq slice (forge-cp-ui--effective-filters)))))
         (map (make-sparse-keymap)))
     (define-key map [mouse-1]
                 (lambda (ev)
@@ -1594,10 +1610,27 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
                   (mouse-set-point ev)
                   (forge-cp-ui-toggle-kpi-slice slice)))
     (propertize label
-                'font-lock-face (if active-p 'forge-cp-kpi-active face)
+                'font-lock-face (if is-active 'forge-cp-kpi-active face)
                 'forge-cp-kpi-filter slice
                 'mouse-face 'highlight
-                'help-echo (format "Filter board by %s (RET or click)" slice)
+                'help-echo (if (eq slice 'all)
+                               "Clear all active filters (RET, 0, \\, or click)"
+                             (format "Toggle %s filter (RET or click)" slice))
+                'keymap map)))
+
+(defun forge-cp-ui--make-help-pill ()
+  "Create interactive `[?] help' pill for the header bar."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1]
+                (lambda (ev)
+                  (interactive "e")
+                  (mouse-set-point ev)
+                  (call-interactively #'forge-cp-dispatch)))
+    (propertize "[?] help"
+                'font-lock-face 'forge-cp-header-meta
+                'forge-cp-help-action t
+                'mouse-face 'highlight
+                'help-echo "Open command help menu (? or click)"
                 'keymap map)))
 
 (defun forge-cp-ui--make-repo-pill (summary)
@@ -1645,8 +1678,28 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
      pill-body)
     pill-body))
 
+(defun forge-cp-ui--format-filter-summary (active-slices repo-filter)
+  "Format human-readable active filter summary string, or nil if unfiltered."
+  (let* ((slice-names
+          (delq nil
+                (mapcar (lambda (s)
+                          (pcase s
+                            ('attention "Attention")
+                            ('ci-fail "CI Fail")
+                            ('ready "Ready")
+                            ('active "Active")
+                            ('todo "Todo")
+                            (_ nil)))
+                        active-slices)))
+         (repo-name (when (and (stringp repo-filter)
+                               (not (string-empty-p repo-filter)))
+                      (forge-cp-ui--repo-short-name repo-filter)))
+         (parts (append slice-names (delq nil (list repo-name)))))
+    (when parts
+      (string-join parts " · "))))
+
 (defun forge-cp-ui--insert-header (meta all-tickets visible-tickets &optional repo-groups)
-  "Insert top status banner, KPI strip, and interactive Repos summary strip."
+  "Insert compact status banner, dynamic signal pills, and Repos strip."
   (let* ((project-title (or (plist-get meta :project-title) "Git Control Plane"))
          (syncing (plist-get meta :syncing))
          (last-sync (plist-get meta :last-sync))
@@ -1664,18 +1717,10 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
          (marked-n (length (forge-cp-ui-marked-tickets)))
          (group-by (forge-cp-ui--current-grouping))
          (group-str (if (eq group-by 'repo) "Group: Repo" "Group: Story"))
-         (kpi-name (pcase forge-cp-ui--active-filter
-                     ('attention "Attention")
-                     ('ci-fail "CI Fail")
-                     ('ready "Ready")
-                     ('active "Active")
-                     ('todo "Todo")
-                     (_ nil)))
-         (repo-name (when forge-cp-ui--repo-filter
-                      (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter)))
-         (filter-parts (delq nil (list kpi-name repo-name)))
-         (filter-name (if filter-parts (string-join filter-parts " · ") "All"))
-         (any-filter (or forge-cp-ui--active-filter forge-cp-ui--repo-filter))
+         (active-slices (forge-cp-ui--effective-filters))
+         (filter-name (forge-cp-ui--format-filter-summary
+                       active-slices forge-cp-ui--repo-filter))
+         (any-filter (and filter-name t))
          (sync-str (cond
                     (syncing (propertize "syncing…" 'font-lock-face 'forge-cp-ci-running))
                     (last-sync (propertize (format "synced %s" last-sync)
@@ -1696,57 +1741,64 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
            (any-filter
             (format "%d/%d stories" (length visible-tickets) (length all-tickets)))
            (t
-            (format "%d stories" (length all-tickets))))))
+            (format "%d stories" (length all-tickets)))))
+         (signal-pills
+          (delq nil
+                (list
+                 (when (or (> attn-n 0) (memq 'attention active-slices))
+                   (forge-cp-ui--make-kpi-pill
+                    (format "[⚠ %d attn]" attn-n)
+                    'attention
+                    (if (> attn-n 0) 'forge-cp-ci-running 'forge-cp-header-meta)))
+                 (when (or (> ci-n 0) (memq 'ci-fail active-slices))
+                   (forge-cp-ui--make-kpi-pill
+                    (format "[✗ %d CI]" ci-n)
+                    'ci-fail
+                    (if (> ci-n 0) 'forge-cp-ci-fail 'forge-cp-header-meta)))
+                 (when (or (> ready-n 0) (memq 'ready active-slices))
+                   (forge-cp-ui--make-kpi-pill
+                    (format "[✓ %d ready]" ready-n)
+                    'ready
+                    (if (> ready-n 0) 'forge-cp-ci-pass 'forge-cp-header-meta)))
+                 (when (or (> active-n 0) (memq 'active active-slices))
+                   (forge-cp-ui--make-kpi-pill
+                    (format "[● %d active]" active-n)
+                    'active
+                    (if (> active-n 0) 'forge-cp-term-badge 'forge-cp-header-meta)))
+                 (when (or (> todo-n 0) (memq 'todo active-slices))
+                   (forge-cp-ui--make-kpi-pill
+                    (format "[☐ %d todo]" todo-n)
+                    'todo
+                    (if (> todo-n 0) 'forge-cp-ticket-status-active 'forge-cp-header-meta)))))))
     (insert (propertize (format " %s" project-title) 'font-lock-face 'forge-cp-header-title)
             "  "
             (propertize (format "[%s | %s | %s]" count-str todo-str group-str)
                         'font-lock-face 'forge-cp-header-meta)
             "  "
             sync-str
+            "  "
+            (forge-cp-ui--make-help-pill)
             "\n")
-    (insert " "
-            (forge-cp-ui--make-kpi-pill
-             (format "[⚠ %d attn]" attn-n)
-             'attention
-             (if (> attn-n 0) 'forge-cp-ci-running 'forge-cp-header-meta))
-            "  "
-            (forge-cp-ui--make-kpi-pill
-             (format "[✗ %d CI]" ci-n)
-             'ci-fail
-             (if (> ci-n 0) 'forge-cp-ci-fail 'forge-cp-header-meta))
-            "  "
-            (forge-cp-ui--make-kpi-pill
-             (format "[✓ %d ready]" ready-n)
-             'ready
-             (if (> ready-n 0) 'forge-cp-ci-pass 'forge-cp-header-meta))
-            "  "
-            (forge-cp-ui--make-kpi-pill
-             (format "[● %d active]" active-n)
-             'active
-             (if (> active-n 0) 'forge-cp-term-badge 'forge-cp-header-meta))
-            "  "
-            (forge-cp-ui--make-kpi-pill
-             (format "[☐ %d todo]" todo-n)
-             'todo
-             (if (> todo-n 0) 'forge-cp-ticket-status-active 'forge-cp-header-meta))
-            "   "
-            (forge-cp-ui--make-kpi-pill
-             (format "Filter: %s" filter-name)
-             'all
-             (if any-filter 'forge-cp-notice 'forge-cp-header-meta))
-            (if (> marked-n 0)
-                (concat "   "
-                        (propertize (format "[★ %d marked — A: batch dispatch · U: clear]" marked-n)
-                                    'font-lock-face 'forge-cp-mark))
-              "")
-            "\n")
+    (when (or signal-pills any-filter (> marked-n 0))
+      (insert " "
+              (string-join
+               (delq nil
+                     (list
+                      (when signal-pills (string-join signal-pills "  "))
+                      (when any-filter
+                        (forge-cp-ui--make-kpi-pill
+                         (format "Filter: %s [×]" filter-name)
+                         'all
+                         'forge-cp-notice))
+                      (when (> marked-n 0)
+                        (propertize (format "[★ %d marked — A: batch · U: clear]" marked-n)
+                                    'font-lock-face 'forge-cp-mark))))
+               "   ")
+              "\n"))
     (when repo-summaries
       (insert (propertize " Repos: " 'font-lock-face 'forge-cp-header-meta)
               (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
               "\n"))
-    (insert (propertize
-             " Keys: [TAB] fold  [i/K] inspect  [gd] jump  [gj/gk] story  [!/]!/[!] attn  [W] ws  [*] mark  [A] agy/batch  [s] status  [t] term  [a] agent  [?] help\n"
-             'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
     (when notice
@@ -2437,9 +2489,10 @@ Preserves section fold states and restores cursor position (including
                        (line-number-at-pos)))
          (saved-starts (mapcar (lambda (w) (cons w (window-start w))) wins))
          (group-by (forge-cp-ui--current-grouping))
+         (active-slices (forge-cp-ui--effective-filters))
          (visible-tickets (forge-cp-ui-filter-tickets
                            tickets
-                           forge-cp-ui--active-filter
+                           active-slices
                            forge-cp-ui--repo-filter))
          (repo-groups (when (eq group-by 'repo)
                         (forge-cp-ui--build-repo-groups visible-tickets)))
@@ -2464,16 +2517,14 @@ Preserves section fold states and restores cursor position (including
        (visible-tickets
         (dolist (tkt visible-tickets)
           (forge-cp-ui--insert-ticket-section tkt cols)))
-       ((or forge-cp-ui--active-filter forge-cp-ui--repo-filter)
+       ((or (forge-cp-ui--effective-filters)
+            forge-cp-ui--repo-filter)
         (insert (propertize
-                 (format " No items matching active filter (%s). Press `/' or `R' to clear filter.\n"
-                         (string-join
-                          (delq nil
-                                (list (when forge-cp-ui--active-filter
-                                        (symbol-name forge-cp-ui--active-filter))
-                                      (when forge-cp-ui--repo-filter
-                                        (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter))))
-                          " · "))
+                 (format " No items matching active filter (%s). Press `0', `\\', or `/' to clear.\n"
+                         (or (forge-cp-ui--format-filter-summary
+                              (forge-cp-ui--effective-filters)
+                              forge-cp-ui--repo-filter)
+                             "filtered"))
                  'font-lock-face 'forge-cp-header-meta)))
        (t
         (insert (propertize
@@ -2594,39 +2645,83 @@ Preserves section fold states and restores cursor position (including
                  (not (oref sec hidden)))
         (forge-cp-ui--ensure-cr-details (oref sec value))))))
 
+(defun forge-cp-ui--apply-filters (next-slices repo-filter)
+  "Apply NEXT-SLICES and REPO-FILTER and re-render."
+  (let* ((prev-todo (memq 'todo (forge-cp-ui--effective-filters)))
+         (clean-slices (forge-cp-ui--normalize-filter-list next-slices))
+         (next-todo (memq 'todo clean-slices)))
+    (setq forge-cp-ui--active-filters clean-slices
+          forge-cp-ui--active-filter (car clean-slices)
+          forge-cp-ui--repo-filter (when (and (stringp repo-filter)
+                                              (not (string-empty-p repo-filter)))
+                                     repo-filter))
+    (if (and (eq (current-buffer) (get-buffer forge-cp-buffer-name))
+             (functionp forge-cp-ui-rebuild-fn)
+             (or (and prev-todo (not next-todo))
+                 (and next-todo (not prev-todo))))
+        (funcall forge-cp-ui-rebuild-fn
+                 (or forge-cp-ui--include-todo next-todo))
+      (forge-cp-ui-render forge-cp-ui--tickets
+                          forge-cp-ui--meta
+                          forge-cp-ui--cached-worktrees))
+    (message "forge-cp: filter → %s"
+             (or (forge-cp-ui--format-filter-summary
+                  clean-slices forge-cp-ui--repo-filter)
+                 "all"))))
+
 (defun forge-cp-ui-toggle-kpi-slice (slice)
-  "Toggle or set Mission Control KPI filter SLICE and re-render.
-Passing `'all' clears both the KPI filter and any active repository filter."
+  "Toggle Mission Control KPI filter SLICE and re-render.
+Passing `'all' or nil clears all active KPI and repository filters."
   (interactive
    (list (intern (completing-read
-                  "Filter slice: "
+                  "Toggle filter slice: "
                   '("all" "attention" "ci-fail" "ready" "active" "todo")
                   nil t))))
   (when-let* ((buf (or (and (derived-mode-p 'forge-control-plane-mode)
                             (current-buffer))
                        (get-buffer forge-cp-buffer-name))))
     (with-current-buffer buf
-      (let ((prev-filter forge-cp-ui--active-filter))
-        (when (or (null slice) (eq slice 'all))
-          (setq forge-cp-ui--repo-filter nil))
-        (setq forge-cp-ui--active-filter
-              (if (or (null slice)
-                      (eq slice 'all)
-                      (eq forge-cp-ui--active-filter slice))
-                  nil
-                slice))
-        (if (and (eq buf (get-buffer forge-cp-buffer-name))
-                 (functionp forge-cp-ui-rebuild-fn)
-                 (or (eq prev-filter 'todo)
-                     (eq forge-cp-ui--active-filter 'todo)))
-            (funcall forge-cp-ui-rebuild-fn
-                     (or forge-cp-ui--include-todo
-                         (eq forge-cp-ui--active-filter 'todo)))
-          (forge-cp-ui-render forge-cp-ui--tickets
-                              forge-cp-ui--meta
-                              forge-cp-ui--cached-worktrees))
-        (message "forge-cp: filter → %s"
-                 (or forge-cp-ui--active-filter "all"))))))
+      (if (or (null slice) (eq slice 'all))
+          (forge-cp-ui--apply-filters nil nil)
+        (let* ((cur (forge-cp-ui--effective-filters))
+               (next (if (memq slice cur)
+                         (remq slice cur)
+                       (append cur (list slice)))))
+          (forge-cp-ui--apply-filters next forge-cp-ui--repo-filter))))))
+
+(defun forge-cp-ui-filter-toggle-attention ()
+  "Toggle the `attention' filter slice (`1')."
+  (interactive)
+  (forge-cp-ui-toggle-kpi-slice 'attention))
+
+(defun forge-cp-ui-filter-toggle-ci-fail ()
+  "Toggle the `ci-fail' filter slice (`2')."
+  (interactive)
+  (forge-cp-ui-toggle-kpi-slice 'ci-fail))
+
+(defun forge-cp-ui-filter-toggle-ready ()
+  "Toggle the `ready' filter slice (`3')."
+  (interactive)
+  (forge-cp-ui-toggle-kpi-slice 'ready))
+
+(defun forge-cp-ui-filter-toggle-active ()
+  "Toggle the `active' (local worktrees) filter slice (`4')."
+  (interactive)
+  (forge-cp-ui-toggle-kpi-slice 'active))
+
+(defun forge-cp-ui-filter-toggle-todo ()
+  "Toggle the `todo' (Todo / Backlog) filter slice (`5')."
+  (interactive)
+  (forge-cp-ui-toggle-kpi-slice 'todo))
+
+(defun forge-cp-ui-clear-filters ()
+  "Clear all active KPI and repository filters (`0' / `\\')."
+  (interactive)
+  (when-let* ((buf (or (and (derived-mode-p 'forge-control-plane-mode)
+                            (current-buffer))
+                       (get-buffer forge-cp-buffer-name))))
+    (with-current-buffer buf
+      (forge-cp-ui--apply-filters nil nil))))
 
 (defun forge-cp-ui-toggle-repo-filter (repo)
   "Toggle repository filter for REPO and re-render."
@@ -2697,36 +2792,79 @@ Passing `'all' clears both the KPI filter and any active repository filter."
                         forge-cp-ui--cached-worktrees)
     (message "forge-cp: grouping → %s" (if (eq next 'repo) "By Repo" "By Story"))))
 
+(defun forge-cp-ui--filter-toggle-desc (slice label key-hint &optional count)
+  "Return dynamic Transient description for filter SLICE."
+  (let* ((active (memq slice (forge-cp-ui--effective-filters)))
+         (badge (if active
+                    (propertize "[ON]" 'face 'forge-cp-ci-pass)
+                  (propertize "[  ]" 'face 'forge-cp-header-meta)))
+         (cnt-str (if (integerp count)
+                      (propertize (format " (%d)" count) 'face 'forge-cp-header-meta)
+                    "")))
+    (format "%s %s%s  (%s)" badge label cnt-str key-hint)))
+
+(defun forge-cp-ui--board-kpis ()
+  "Return KPI plist for current `*forge-control-plane*' buffer."
+  (forge-cp-ui--compute-kpis forge-cp-ui--tickets))
+
+(transient-define-prefix forge-cp-filter-menu ()
+  "Composable filter & view menu for `*forge-control-plane*'."
+  ["Composable Filters (combine any slices and repository)"
+   [("a" forge-cp-ui-filter-toggle-attention
+     :description (lambda ()
+                    (forge-cp-ui--filter-toggle-desc
+                     'attention "Attention (waiting/CI/conflicts)" "1"
+                     (plist-get (forge-cp-ui--board-kpis) :attention)))
+     :transient t)
+    ("c" forge-cp-ui-filter-toggle-ci-fail
+     :description (lambda ()
+                    (forge-cp-ui--filter-toggle-desc
+                     'ci-fail "CI Failing" "2"
+                     (plist-get (forge-cp-ui--board-kpis) :ci-fail)))
+     :transient t)
+    ("r" forge-cp-ui-filter-toggle-ready
+     :description (lambda ()
+                    (forge-cp-ui--filter-toggle-desc
+                     'ready "Ready to Merge" "3"
+                     (plist-get (forge-cp-ui--board-kpis) :ready)))
+     :transient t)
+    ("w" forge-cp-ui-filter-toggle-active
+     :description (lambda ()
+                    (forge-cp-ui--filter-toggle-desc
+                     'active "Active Worktrees" "4"
+                     (plist-get (forge-cp-ui--board-kpis) :active)))
+     :transient t)
+    ("t" forge-cp-ui-filter-toggle-todo
+     :description (lambda ()
+                    (forge-cp-ui--filter-toggle-desc
+                     'todo "Todo / Backlog" "5"
+                     (or (plist-get forge-cp-ui--meta :todo-count)
+                         (plist-get (forge-cp-ui--board-kpis) :todo))))
+     :transient t)]
+   [("R" forge-cp-ui-filter-repo
+     :description (lambda ()
+                    (format "Repository: %s  (R)"
+                            (or (and forge-cp-ui--repo-filter
+                                     (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter))
+                                "all")))
+     :transient t)
+    ("T" forge-cp-ui-toggle-todo
+     :description (lambda ()
+                    (format "Include Todo on board: %s  (f)"
+                            (if forge-cp-ui--include-todo "ON" "OFF")))
+     :transient t)
+    ("S" forge-cp-ui-toggle-grouping
+     :description (lambda ()
+                    (format "Grouping: %s  (S)"
+                            (if (eq (forge-cp-ui--current-grouping) 'repo) "By Repo" "By Story")))
+     :transient t)
+    ("x" "Clear all active filters  (0 / \\)" forge-cp-ui-clear-filters :transient t)
+    ("q" "Done" transient-quit-one)]])
+
 (defun forge-cp-ui-filter ()
-  "Prompt for or clear the Mission Control KPI filter slice."
+  "Open the composable Transient filter menu (`/`)."
   (interactive)
-  (let* ((choices '(("all" . all)
-                    ("attention (waiting agents, CI fail, conflicts, comments)" . attention)
-                    ("ci-fail (failing GitHub checks)" . ci-fail)
-                    ("ready (open, clean, approved/mergeable)" . ready)
-                    ("active (checked-out local worktrees)" . active)
-                    ("todo (Backlog / Todo issues to review)" . todo)))
-         (picked (completing-read
-                  (format "Filter board [current: %s]: "
-                          (or forge-cp-ui--active-filter "all"))
-                  (mapcar #'car choices) nil t))
-         (slice (cdr (assoc picked choices)))
-         (prev-filter forge-cp-ui--active-filter))
-    (when (eq slice 'all)
-      (setq forge-cp-ui--repo-filter nil))
-    (setq forge-cp-ui--active-filter (unless (eq slice 'all) slice))
-    (if (and (eq (current-buffer) (get-buffer forge-cp-buffer-name))
-             (functionp forge-cp-ui-rebuild-fn)
-             (or (eq prev-filter 'todo)
-                 (eq forge-cp-ui--active-filter 'todo)))
-        (funcall forge-cp-ui-rebuild-fn
-                 (or forge-cp-ui--include-todo
-                     (eq forge-cp-ui--active-filter 'todo)))
-      (forge-cp-ui-render forge-cp-ui--tickets
-                          forge-cp-ui--meta
-                          forge-cp-ui--cached-worktrees))
-    (message "forge-cp: filter → %s"
-             (or forge-cp-ui--active-filter "all"))))
+  (call-interactively #'forge-cp-filter-menu))
 
 (defun forge-cp-ui--render-patch-buffer (buf-name header patch &optional dir)
   "Display unified diff PATCH with HEADER in BUF-NAME in the right split."
@@ -2908,8 +3046,11 @@ With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
   "Context-aware RET: KPI/Repo pill, file diff, commit, check, CR Magit, or fold."
   (interactive)
   (let ((kpi-slice (get-text-property (point) 'forge-cp-kpi-filter))
-        (repo-filter (get-text-property (point) 'forge-cp-repo-filter)))
+        (repo-filter (get-text-property (point) 'forge-cp-repo-filter))
+        (help-action (get-text-property (point) 'forge-cp-help-action)))
     (cond
+     (help-action
+      (call-interactively #'forge-cp-dispatch))
      (kpi-slice
       (forge-cp-ui-toggle-kpi-slice kpi-slice))
      (repo-filter
@@ -3864,45 +4005,52 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
 ;;;; Transient Help Menu
 
 (transient-define-prefix forge-cp-dispatch ()
-  "Git Control Plane command menu."
-  [["Worktrees & Terminals"
-    ("t" "Toggle shell terminal (right pane)"     forge-cp-ui-toggle-terminal)
-    ("a" "Toggle/launch coding agent terminal"    forge-cp-ui-toggle-agent)
-    ("A" "Send Story / Batch marked fleet → Agy"  forge-cp-ui-send-to-antigravity)
-    ("c" "Pick/create repo issue → Antigravity"   forge-cp-ui-pick-issue-for-antigravity)
-    ("W" "Open CR worktree in Doom workspace"     forge-cp-ui-open-worktree-workspace)
-    ("m" "Open Magit status (right pane)"         forge-cp-ui-open-magit)
-    ("d" "Diff branch vs merge-base (right pane)" forge-cp-ui-diff-branch)
-    ("v" "Visit changed file in worktree"         forge-cp-ui-visit-file)
-    ("w" "Create new Story worktree"              forge-cp-ui-new-worktree)]
-   ["Board, Marking & Triage"
-    ("*" "Mark/unmark Todo Story for batch"       forge-cp-ui-toggle-mark)
-    ("u" "Unmark Todo Story at point"             forge-cp-ui-unmark-story)
-    ("U" "Clear all Todo Story marks"             forge-cp-ui-unmark-all)
-    ("n" "Capture new GitHub issue (Backlog)"     forge-cp-ui-capture-issue)
-    ("s" "Set Story Project v2 status"            forge-cp-ui-set-status)
-    ("P" "Add existing issue to Project v2"       forge-cp-ui-add-issue-to-project)
-    ("e" "Edit Story issue body"                  forge-cp-ui-edit-issue-body)
-    ("L" "Edit Story issue labels"                forge-cp-ui-edit-issue-labels)
-    ("X" "Close / reopen Story issue"             forge-cp-ui-toggle-issue-state)]
-   ["Review, CI & Navigation"
-    ("i" "Inspect Story / PR (also `K')"          forge-cp-ui-inspect)
-    ("I" "Toggle Inspector follow-cursor mode"    forge-cp-ui-toggle-inspect-follow)
-    ("l" "View GitHub Actions log (right pane)"   forge-cp-ui-view-ci-logs)
-    ("!" "Jump to next item needing attention"    forge-cp-ui-next-attention)
-    ("]!" "Next attention item (buffer order)"    forge-cp-ui-next-attention-item)
-    ("[!" "Prev attention item (buffer order)"    forge-cp-ui-prev-attention-item)
-    ("RET" "Open diff / commit / Magit / URL"     forge-cp-ui-ret)
-    ("o" "Open item / board in browser"           forge-cp-ui-browse)]
-   ["View & Sync"
-    ("S" "Toggle Story / Repo grouping"           forge-cp-ui-toggle-grouping)
-    ("R" "Filter board by repository"             forge-cp-ui-filter-repo)
-    ("/" "Filter board by KPI slice"              forge-cp-ui-filter)
-    ("f" "Toggle Todo stories"                    forge-cp-ui-toggle-todo)
-    ("g" "Refresh GitHub + git"                   forge-cp-ui-refresh)
-    ("TAB" "Toggle section fold (lazy details)"   forge-cp-ui-toggle-section)
-    ("S-TAB" "Cycle all folds"                    magit-section-cycle-global)
-    ("q" "Quit control plane"                     forge-cp-ui-quit)]])
+  "Git Control Plane detailed command & keybinding reference."
+  [["Inspect & Navigate"
+    ("RET" "Context action: diff file, commit, Magit, toggle pill, or URL" forge-cp-ui-ret)
+    ("i"   "Open Inspector in right pane (also `K' in Evil)"              forge-cp-ui-inspect)
+    ("I"   "Toggle Inspector follow-cursor preview mode"                  forge-cp-ui-toggle-inspect-follow)
+    ("gd"  "Jump to file, worktree directory, or repo base (Emacs: M-.)"  forge-cp-ui-goto-definition)
+    ("gj"  "Jump to next Story heading (Emacs: M-n)"                      forge-cp-ui-next-story)
+    ("gk"  "Jump to previous Story heading (Emacs: M-p)"                  forge-cp-ui-prev-story)
+    ("!"   "Jump to next item needing attention (agents first)"           forge-cp-ui-next-attention)
+    ("]!"  "Jump forward to next attention item (buffer order)"           forge-cp-ui-next-attention-item)
+    ("[!"  "Jump backward to previous attention item (buffer order)"      forge-cp-ui-prev-attention-item)
+    ("o"   "Open PR, issue, check, commit, or repo in browser"            forge-cp-ui-browse)]
+   ["Filter & View"
+    ("/"   "Open composable Filter menu (slices + repo)"                  forge-cp-ui-filter)
+    ("1"   "Toggle Attention filter (waiting agents, CI fail, conflicts)" forge-cp-ui-filter-toggle-attention)
+    ("2"   "Toggle CI Failing filter"                                     forge-cp-ui-filter-toggle-ci-fail)
+    ("3"   "Toggle Ready-to-Merge filter (open, clean, approved)"         forge-cp-ui-filter-toggle-ready)
+    ("4"   "Toggle Active Worktrees filter (checked-out locally)"         forge-cp-ui-filter-toggle-active)
+    ("5"   "Toggle Todo / Backlog filter"                                 forge-cp-ui-filter-toggle-todo)
+    ("R"   "Filter by repository"                                         forge-cp-ui-filter-repo)
+    ("0"   "Clear all active filters (also `\\')"                         forge-cp-ui-clear-filters)
+    ("S"   "Toggle Repo vs Story board grouping"                          forge-cp-ui-toggle-grouping)
+    ("f"   "Toggle showing Todo / Backlog stories on board"               forge-cp-ui-toggle-todo)]]
+  [["Worktrees, Git & Agents"
+    ("t"   "Toggle per-worktree `ghostel' shell (right pane)"             forge-cp-ui-toggle-terminal)
+    ("a"   "Toggle coding-agent terminal (`C-u a' restarts fresh)"        forge-cp-ui-toggle-agent)
+    ("A"   "Dispatch Story or marked fleet to Antigravity (`C-u A' pick)" forge-cp-ui-send-to-antigravity)
+    ("c"   "Pick or create any repo issue -> Antigravity"                 forge-cp-ui-pick-issue-for-antigravity)
+    ("W"   "Open CR worktree in dedicated Doom workspace (`repo#N')"      forge-cp-ui-open-worktree-workspace)
+    ("w"   "Create new managed worktree for Story / CR"                   forge-cp-ui-new-worktree)
+    ("m"   "Open Magit status for worktree (right pane)"                  forge-cp-ui-open-magit)
+    ("d"   "Diff branch vs merge-base (right pane)"                       forge-cp-ui-diff-branch)
+    ("v"   "Visit changed file in worktree (right pane)"                  forge-cp-ui-visit-file)]
+   ["Issues, Triage, Folding & Sync"
+    ("n"   "Capture new GitHub issue to Project v2 Backlog"               forge-cp-ui-capture-issue)
+    ("s"   "Move Story between Project v2 Status columns"                 forge-cp-ui-set-status)
+    ("P"   "Add existing / off-board issue to Project v2"                 forge-cp-ui-add-issue-to-project)
+    ("e"   "Edit Story issue body in Markdown compose buffer"             forge-cp-ui-edit-issue-body)
+    ("L"   "Edit Story issue labels"                                      forge-cp-ui-edit-issue-labels)
+    ("X"   "Close or reopen Story GitHub issue"                           forge-cp-ui-toggle-issue-state)
+    ("*"   "Mark/unmark Todo Story for batch fleet dispatch (`u'/`U')"    forge-cp-ui-toggle-mark)
+    ("l"   "View GitHub Actions log for check / PR (right pane)"          forge-cp-ui-view-ci-logs)
+    ("TAB" "Fold/unfold section (lazily loads PR files & commits)"        forge-cp-ui-toggle-section)
+    ("S-TAB" "Cycle all folds globally (`M-1'/`M-2'/`M-3' by level)"      magit-section-cycle-global)
+    ("gr"  "Force refresh GitHub + local git (Emacs: `g')"                forge-cp-ui-refresh)
+    ("q"   "Leave `forge-cp' workspace / quit control plane"              forge-cp-ui-quit)]])
 
 ;;;; Major Mode & Keymaps
 
@@ -3940,6 +4088,13 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "]!")        #'forge-cp-ui-next-attention-item)
     (define-key map (kbd "[!")        #'forge-cp-ui-prev-attention-item)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
+    (define-key map (kbd "1")         #'forge-cp-ui-filter-toggle-attention)
+    (define-key map (kbd "2")         #'forge-cp-ui-filter-toggle-ci-fail)
+    (define-key map (kbd "3")         #'forge-cp-ui-filter-toggle-ready)
+    (define-key map (kbd "4")         #'forge-cp-ui-filter-toggle-active)
+    (define-key map (kbd "5")         #'forge-cp-ui-filter-toggle-todo)
+    (define-key map (kbd "0")         #'forge-cp-ui-clear-filters)
+    (define-key map (kbd "\\")        #'forge-cp-ui-clear-filters)
     (define-key map (kbd "R")         #'forge-cp-ui-filter-repo)
     (define-key map (kbd "S")         #'forge-cp-ui-toggle-grouping)
     (define-key map (kbd "w")         #'forge-cp-ui-new-worktree)
@@ -3996,6 +4151,13 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "]!")        #'forge-cp-ui-next-attention-item
       (kbd "[!")        #'forge-cp-ui-prev-attention-item
       (kbd "/")         #'forge-cp-ui-filter
+      (kbd "1")         #'forge-cp-ui-filter-toggle-attention
+      (kbd "2")         #'forge-cp-ui-filter-toggle-ci-fail
+      (kbd "3")         #'forge-cp-ui-filter-toggle-ready
+      (kbd "4")         #'forge-cp-ui-filter-toggle-active
+      (kbd "5")         #'forge-cp-ui-filter-toggle-todo
+      (kbd "0")         #'forge-cp-ui-clear-filters
+      (kbd "\\")        #'forge-cp-ui-clear-filters
       (kbd "R")         #'forge-cp-ui-filter-repo
       (kbd "S")         #'forge-cp-ui-toggle-grouping
       (kbd "w")         #'forge-cp-ui-new-worktree
@@ -4013,6 +4175,10 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
 (with-eval-after-load 'evil
   (forge-cp-ui--setup-evil-bindings))
 
+(with-eval-after-load 'evil-snipe
+  (when (boundp 'evil-snipe-disabled-modes)
+    (add-to-list 'evil-snipe-disabled-modes 'forge-control-plane-mode)))
+
 (define-derived-mode forge-control-plane-mode magit-section-mode "Forge-CP"
   "Major mode for the Doom Emacs Git Control Plane (`*forge-control-plane*')."
   :group 'forge-cp
@@ -4020,6 +4186,13 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
   (setq-local buffer-read-only t)
   (setq-local magit-section-cache-visibility t)
   (setq-local forge-cp-ui--group-by forge-cp-default-grouping)
+  ;; Prevent evil-snipe from stealing `s' / `S' in mission control.
+  (when (and (bound-and-true-p evil-snipe-local-mode)
+             (fboundp 'evil-snipe-local-mode))
+    (evil-snipe-local-mode -1))
+  (when (and (bound-and-true-p evil-snipe-override-local-mode)
+             (fboundp 'evil-snipe-override-local-mode))
+    (evil-snipe-override-local-mode -1))
   ;; Clean mission-control chrome.
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1))

@@ -15,6 +15,7 @@
 (require 'eieio)
 (require 'magit-section)
 (require 'subr-x)
+(require 'transient)
 (require 'forge-cp-core)
 (require 'forge-cp-git)
 (require 'forge-cp-github)
@@ -22,9 +23,13 @@
 
 ;;;; External Declarations
 
+(defvar evil-snipe-disabled-modes)
+
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-normal-state "evil-states" (&optional arg))
+(declare-function evil-snipe-local-mode "evil-snipe" (&optional arg))
+(declare-function evil-snipe-override-local-mode "evil-snipe" (&optional arg))
 (declare-function markdown-mode "markdown-mode" ())
 (declare-function vi-tilde-fringe-mode "vi-tilde-fringe" (&optional arg))
 
@@ -320,6 +325,21 @@ attaches interactive checklist text properties to non-fenced task items."
       (dolist (cm comments)
         (forge-cp-inspect--insert-comment cm "      ")))))
 
+(defun forge-cp-inspect--make-help-pill ()
+  "Create interactive `[?] help' pill for `*forge-cp-inspect*'."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-1]
+                (lambda (ev)
+                  (interactive "e")
+                  (mouse-set-point ev)
+                  (call-interactively #'forge-cp-inspect-dispatch)))
+    (propertize "[?] help"
+                'font-lock-face 'forge-cp-header-meta
+                'forge-cp-inspect-help-action t
+                'mouse-face 'highlight
+                'help-echo "Open Inspector command help menu (? or click)"
+                'keymap map)))
+
 (defun forge-cp-inspect--render-ticket (ticket details loading-p)
   "Render Story/Issue TICKET with optional DETAILS plist into current buffer."
   (let* ((status (or (forge-cp-ticket-board-status ticket) "Active"))
@@ -350,6 +370,8 @@ attaches interactive checklist text properties to non-fenced task items."
                         (if forge-cp-inspect-follow-mode-enabled
                             'forge-cp-ci-pass
                           'forge-cp-header-meta))
+            "  "
+            (forge-cp-inspect--make-help-pill)
             "\n "
             (propertize title 'font-lock-face 'bold)
             "\n")
@@ -367,8 +389,7 @@ attaches interactive checklist text properties to non-fenced task items."
               "\n"))
     (when (> chk-total 0)
       (insert " " (forge-cp-inspect--format-checklist-bar chk-done chk-total 8) "\n"))
-    (insert (propertize " Keys: [s] status  [e] edit  [L] labels  [x/RET] task  [X] close/reopen  [A] agy  [c] comment  [o] browse  [I] follow  [g] reload  [q] close\n\n"
-                        'font-lock-face 'forge-cp-header-meta))
+    (insert "\n")
     (when-let* ((err (and details (not (plist-get details :ok)) (plist-get details :error))))
       (insert " " (propertize (format "ERROR: %s\n\n" err) 'font-lock-face 'forge-cp-error)))
     (magit-insert-section (forge-cp-inspect-body-section "description" nil)
@@ -440,6 +461,8 @@ attaches interactive checklist text properties to non-fenced task items."
                         (if forge-cp-inspect-follow-mode-enabled
                             'forge-cp-ci-pass
                           'forge-cp-header-meta))
+            "  "
+            (forge-cp-inspect--make-help-pill)
             "\n "
             (propertize title 'font-lock-face 'bold)
             "\n "
@@ -461,9 +484,7 @@ attaches interactive checklist text properties to non-fenced task items."
                               'font-lock-face 'forge-cp-header-meta)
                 "")
               "\n"))
-    (insert (propertize
-             " Keys: [RET] open file:line  [s] status  [A] agy  [r] reply  [x] resolve  [c] comment  [R] review  [o] browse  [I] follow  [g] reload  [q] close\n\n"
-             'font-lock-face 'forge-cp-header-meta))
+    (insert "\n")
     (when-let* ((err (and details (not (plist-get details :ok)) (plist-get details :error))))
       (insert " " (propertize (format "ERROR: %s\n\n" err) 'font-lock-face 'forge-cp-error)))
     ;; Linked Story summary & checklist
@@ -728,9 +749,12 @@ attaches interactive checklist text properties to non-fenced task items."
 (defun forge-cp-inspect-visit-thread-location ()
   "Toggle task checkbox, jump to `file:line' for review thread, or toggle section."
   (interactive)
-  (let ((chk (forge-cp-inspect--checklist-at-point))
+  (let ((help-action (get-text-property (point) 'forge-cp-inspect-help-action))
+        (chk (forge-cp-inspect--checklist-at-point))
         (th (forge-cp-inspect--thread-at-point)))
     (cond
+     (help-action
+      (call-interactively #'forge-cp-inspect-dispatch))
      (chk
       (forge-cp-inspect-toggle-checkbox))
      ((and th (eq forge-cp-inspect--target-kind 'cr))
@@ -1288,6 +1312,27 @@ Compares CURRENT-LABELS against DESIRED-LABELS after trimming and deduping."
 
 ;;;; Inspector Major Mode & Keymaps
 
+(transient-define-prefix forge-cp-inspect-dispatch ()
+  "Detailed command reference for `*forge-cp-inspect*'."
+  [["Review, Threads & Checklist"
+    ("RET" "Toggle task checkbox or open thread file:line"  forge-cp-inspect-visit-thread-location)
+    ("x"   "Toggle task checkbox or resolve/unresolve thread" forge-cp-inspect-toggle-resolve)
+    ("r"   "Reply to PR review thread at point"             forge-cp-inspect-reply)
+    ("c"   "Add general comment to Story or PR"             forge-cp-inspect-comment)
+    ("R"   "Submit PR review (Approve / Comment / Changes)" forge-cp-inspect-review)]
+   ["Story Triage & Agents"
+    ("s"   "Move Story between Project v2 Status columns"   forge-cp-inspect-set-status)
+    ("e"   "Edit Story issue body in Markdown compose"      forge-cp-inspect-edit-body)
+    ("L"   "Edit Story issue labels"                        forge-cp-inspect-edit-labels)
+    ("X"   "Close or reopen Story GitHub issue"             forge-cp-inspect-toggle-issue-state)
+    ("A"   "Dispatch Story / PR to Antigravity"             forge-cp-ui-send-to-antigravity)]
+   ["Inspector & Navigation"
+    ("I"   "Toggle follow-cursor preview mode"              forge-cp-inspect-toggle-follow)
+    ("o"   "Open Story / PR / comment in browser"           forge-cp-inspect-browse)
+    ("TAB" "Fold/unfold Inspector section"                  magit-section-toggle)
+    ("gr"  "Reload details from GitHub (Emacs: `g')"       forge-cp-inspect-reload)
+    ("q"   "Close Inspector pane"                           quit-window)]])
+
 (defvar forge-cp-inspect-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map magit-section-mode-map)
@@ -1308,6 +1353,7 @@ Compares CURRENT-LABELS against DESIRED-LABELS after trimming and deduping."
     (define-key map (kbd "o")   #'forge-cp-inspect-browse)
     (define-key map (kbd "I")   #'forge-cp-inspect-toggle-follow)
     (define-key map (kbd "g")   #'forge-cp-inspect-reload)
+    (define-key map (kbd "?")   #'forge-cp-inspect-dispatch)
     (define-key map (kbd "q")   #'quit-window)
     map)
   "Keymap for `forge-cp-inspect-mode'.")
@@ -1338,10 +1384,15 @@ Compares CURRENT-LABELS against DESIRED-LABELS after trimming and deduping."
       (kbd "o")   #'forge-cp-inspect-browse
       (kbd "I")   #'forge-cp-inspect-toggle-follow
       (kbd "gr")  #'forge-cp-inspect-reload
+      (kbd "?")   #'forge-cp-inspect-dispatch
       (kbd "q")   #'quit-window)))
 
 (with-eval-after-load 'evil
   (forge-cp-inspect--setup-evil-bindings))
+
+(with-eval-after-load 'evil-snipe
+  (when (boundp 'evil-snipe-disabled-modes)
+    (add-to-list 'evil-snipe-disabled-modes 'forge-cp-inspect-mode)))
 
 (define-derived-mode forge-cp-inspect-mode magit-section-mode "Forge-Inspect"
   "Major mode for the Right-Pane Story & PR Inspector (`*forge-cp-inspect*')."
@@ -1350,6 +1401,13 @@ Compares CURRENT-LABELS against DESIRED-LABELS after trimming and deduping."
   (setq-local word-wrap t)
   (setq-local buffer-read-only t)
   (setq-local magit-section-cache-visibility t)
+  ;; Prevent evil-snipe from stealing `s' in the Inspector.
+  (when (and (bound-and-true-p evil-snipe-local-mode)
+             (fboundp 'evil-snipe-local-mode))
+    (evil-snipe-local-mode -1))
+  (when (and (bound-and-true-p evil-snipe-override-local-mode)
+             (fboundp 'evil-snipe-override-local-mode))
+    (evil-snipe-override-local-mode -1))
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1))
   (setq-local display-line-numbers nil)

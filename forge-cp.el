@@ -119,7 +119,7 @@ Skips IDs already recorded in `forge-cp--backfill-attempted'."
                (board-tickets (plist-get forge-cp--cache :board-tickets))
                (todo-count (cl-count-if #'forge-cp-ticket-todo-p board-tickets))
                (include-todo-effective (or forge-cp-ui--include-todo
-                                           (eq forge-cp-ui--active-filter 'todo)))
+                                           (and (memq 'todo (forge-cp-ui--effective-filters)) t)))
                (tickets (forge-cp-build-tickets
                          board-tickets
                          (plist-get forge-cp--cache :prs)
