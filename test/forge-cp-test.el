@@ -3599,5 +3599,128 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
       (should (forge-cp-ui--ticket-unstarted-todo-p u10))
       (should-not (forge-cp-ui--ticket-unstarted-todo-p u11)))))
 
+(ert-deftest forge-cp-test-compact-header-and-hidden-keys ()
+  "Headers hide `Keys:` clutter and zero-count pills while surfacing `[?] help'."
+  (let* ((cr-plain (forge-cp-cr-create
+                    :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app" :number 10
+                    :title "Plain open PR" :status 'open :branch "gh-1/plain"
+                    :ci-status 'pass))
+         (tkt (forge-cp-ticket-create
+               :id "roaur/app#1" :short-id "app#1" :repo "roaur/app" :number 1
+               :title "Clean header test" :board-status "In Progress"
+               :body "- [ ] Check item"
+               :crs (list cr-plain))))
+    (with-temp-buffer
+      (forge-control-plane-mode)
+      (forge-cp-ui-render (list tkt) (list :project-title "Board" :last-sync "12:00:00") nil)
+      (let ((txt (buffer-string)))
+        ;; No Keys: clutter, no zero-count attn/CI/ready/active/todo pills, no Filter: All
+        (should-not (string-match-p "^ Keys:" txt))
+        (should-not (string-match-p "\\[⚠ 0 attn\\]" txt))
+        (should-not (string-match-p "\\[✗ 0 CI\\]" txt))
+        (should-not (string-match-p "\\[✓ 0 ready\\]" txt))
+        (should-not (string-match-p "\\[● 0 active\\]" txt))
+        (should-not (string-match-p "\\[☐ 0 todo\\]" txt))
+        (should-not (string-match-p "Filter: All" txt))
+        (should (string-match-p "\\[\\?\\] help" txt)))
+      ;; Activating a zero-count slice keeps its pill + Filter: ... [×] visible
+      (forge-cp-ui-filter-toggle-ci-fail)
+      (let ((txt (buffer-string)))
+        (should (string-match-p "\\[✗ 0 CI\\]" txt))
+        (should (string-match-p "Filter: CI Fail \\[×\\]" txt))
+        (should (string-match-p "Press `0', `\\\\', or `/' to clear" txt))))
+    ;; Inspector Ticket & CR views also hide Keys: and expose [?] help
+    (let ((insp-buf (get-buffer-create forge-cp-inspect-buffer-name)))
+      (unwind-protect
+          (progn
+            (with-current-buffer insp-buf
+              (forge-cp-inspect-mode)
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (forge-cp-inspect--render-ticket tkt (list :ok t :body "- [ ] Check item" :comments nil) nil))
+              (should-not (string-match-p "^ Keys:" (buffer-string)))
+              (should (string-match-p "\\[\\?\\] help" (buffer-string)))
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (forge-cp-inspect--render-cr cr-plain tkt (list :ok t :body "PR body" :comments nil) nil))
+              (should-not (string-match-p "^ Keys:" (buffer-string)))
+              (should (string-match-p "\\[\\?\\] help" (buffer-string)))))
+        (when (buffer-live-p insp-buf)
+          (kill-buffer insp-buf))))))
+
+(ert-deftest forge-cp-test-composable-filters-and-help-transients ()
+  "Composable KPI slices, shortcuts, and `?`/`/` transients work cleanly."
+  (let* ((wt-a (forge-cp-worktree-create
+                :repo "roaur/app" :repo-root "/tmp/app" :branch "gh-1/oauth-fix"
+                :path "/tmp/wt/oauth-fix"))
+         (wt-b (forge-cp-worktree-create
+                :repo "roaur/app" :repo-root "/tmp/app" :branch "gh-2/metrics"
+                :path "/tmp/wt/metrics"))
+         (cr-fail-local (forge-cp-cr-create
+                         :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app" :number 11
+                         :title "OAuth token fix" :status 'open :branch "gh-1/oauth-fix"
+                         :ci-status 'fail :worktree wt-a))
+         (cr-fail-remote (forge-cp-cr-create
+                          :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app" :number 12
+                          :title "Remote failing PR" :status 'open :branch "gh-1/remote"
+                          :ci-status 'fail))
+         (cr-ready-local (forge-cp-cr-create
+                          :forge 'github :ticket-id "roaur/other#2" :repo "roaur/other" :number 21
+                          :title "Metrics ready" :status 'open :branch "gh-2/metrics"
+                          :ci-status 'pass :mergeable 'mergeable :review-state "APPROVED"
+                          :worktree wt-b))
+         (t1 (forge-cp-ticket-create
+              :id "roaur/app#1" :short-id "app#1" :repo "roaur/app" :number 1
+              :title "Auth overhaul" :board-status "In Progress"
+              :crs (list cr-fail-local cr-fail-remote)))
+         (t2 (forge-cp-ticket-create
+              :id "roaur/other#2" :short-id "other#2" :repo "roaur/other" :number 2
+              :title "Observability" :board-status "In Progress"
+              :crs (list cr-ready-local)))
+         (t3 (forge-cp-ticket-create
+              :id "roaur/app#3" :short-id "app#3" :repo "roaur/app" :number 3
+              :title "Backlog cleanup" :board-status "Todo"
+              :crs nil))
+         (all (list t1 t2 t3)))
+    ;; 1. Pure multi-slice composition: ci-fail AND active
+    (let ((fail-active (forge-cp-ui-filter-tickets all '(ci-fail active))))
+      (should (equal (mapcar #'forge-cp-ticket-id fail-active) '("roaur/app#1")))
+      (should (equal (mapcar #'forge-cp-cr-number (forge-cp-ticket-crs (car fail-active)))
+                     '(11))))
+    ;; 2. Interactive shortcuts & keybindings in `*forge-control-plane*'
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "1"))
+                #'forge-cp-ui-filter-toggle-attention))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "2"))
+                #'forge-cp-ui-filter-toggle-ci-fail))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "3"))
+                #'forge-cp-ui-filter-toggle-ready))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "4"))
+                #'forge-cp-ui-filter-toggle-active))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "5"))
+                #'forge-cp-ui-filter-toggle-todo))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "0"))
+                #'forge-cp-ui-clear-filters))
+    (should (eq (lookup-key forge-control-plane-mode-map (kbd "\\"))
+                #'forge-cp-ui-clear-filters))
+    (with-temp-buffer
+      (forge-control-plane-mode)
+      (forge-cp-ui-render all (list :project-title "Board") nil)
+      (forge-cp-ui-filter-toggle-ci-fail)
+      (forge-cp-ui-filter-toggle-active)
+      (should (equal (forge-cp-ui--effective-filters) '(ci-fail active)))
+      (should (string-match-p "Filter: CI Fail · Active \\[×\\]" (buffer-string)))
+      (forge-cp-ui-toggle-repo-filter "roaur/app")
+      (should (string-match-p "Filter: CI Fail · Active · app \\[×\\]" (buffer-string)))
+      (forge-cp-ui-clear-filters)
+      (should (null (forge-cp-ui--effective-filters)))
+      (should (null forge-cp-ui--repo-filter))
+      (should-not (string-match-p "Filter:" (buffer-string))))
+    ;; 3. Inspector `?` binding and Transient layout specs exist cleanly
+    (should (eq (lookup-key forge-cp-inspect-mode-map (kbd "?"))
+                #'forge-cp-inspect-dispatch))
+    (should (get 'forge-cp-dispatch 'transient--layout))
+    (should (get 'forge-cp-filter-menu 'transient--layout))
+    (should (get 'forge-cp-inspect-dispatch 'transient--layout))))
+
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
