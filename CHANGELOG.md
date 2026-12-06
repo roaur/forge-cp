@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.2](https://github.com/roaur/forge-cp/compare/forge-cp-v0.1.1...forge-cp-v0.1.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **github,core:** ignore release-please PRs and Done/CLOSED cross-refs ([aae0c64](https://github.com/roaur/forge-cp/commit/aae0c64b7dad2d28029ecea42fcee7b70f857ae9))
+* **github,core:** ignore release-please PRs and Done/CLOSED cross-refs ([2efeafe](https://github.com/roaur/forge-cp/commit/2efeafe207ef068ec0e68c8100ae80dff0c749c5))
+* **ui,inspect:** restore [[ and ]] same-level section and heading navigation ([55874c5](https://github.com/roaur/forge-cp/commit/55874c527faae0d62eb999788636b6d0817b3d62))
+* **ui,inspect:** restore [[ and ]] same-level section and heading navigation ([67998ff](https://github.com/roaur/forge-cp/commit/67998ff71973a8f0a8cf649d5e9a44ff52a6a818))
+
+
+### Documentation
+
+* update AGENTS.md and README.md for agy-state and triage modules ([9d7cec2](https://github.com/roaur/forge-cp/commit/9d7cec2f836823c5377290c21937f873242a057f))
+
+
+### Code Refactoring
+
+* **agy-state,triage:** extract forge-cp-agy-state.el and forge-cp-triage.el ([f3f24f3](https://github.com/roaur/forge-cp/commit/f3f24f36d3e3ab76e81e632b44e3971a15ad493e))
+* extract forge-cp-agy-state.el and forge-cp-triage.el ([0eea455](https://github.com/roaur/forge-cp/commit/0eea45545e334f0b59646d47ada844543d1297fc))
+
 ## [0.1.1](https://github.com/roaur/forge-cp/compare/forge-cp-v0.1.0...forge-cp-v0.1.1) (2026-12-06)
 
 
