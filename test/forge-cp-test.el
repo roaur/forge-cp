@@ -19,6 +19,7 @@
 (require 'forge-cp-agy-test)
 (require 'forge-cp-capture-test)
 (require 'forge-cp-doom-test)
+(require 'forge-cp-commands-test)
 
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
