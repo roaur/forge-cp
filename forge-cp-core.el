@@ -39,6 +39,19 @@ When nil, the first open personal Project v2 board returned by GitHub is used."
                  (integer :tag "Project v2 number"))
   :group 'forge-cp)
 
+(defcustom forge-cp-auto-add-created-issues t
+  "When non-nil, automatically add issues created via `forge-cp' to Project v2."
+  :type 'boolean
+  :group 'forge-cp)
+
+(defcustom forge-cp-default-new-issue-status nil
+  "Preferred Project v2 Status name for newly created issues, or nil to auto-pick.
+When nil, prefers \"Backlog\", \"Todo\", \"Ready\", or the first available
+non-Done Status option on the active Project v2 board."
+  :type '(choice (const :tag "Auto-pick (Backlog / Todo / Ready / first)" nil)
+                 (string :tag "Status column name"))
+  :group 'forge-cp)
+
 (defcustom forge-cp-tracker-repo nil
   "Optional \"owner/repo\" fallback repository for `gh-N/' branch prefixes.
 When non-nil, `gh-N/' and `issue-N/' branches resolve against this repository."

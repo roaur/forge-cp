@@ -1653,7 +1653,7 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
               (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
               "\n"))
     (insert (propertize
-             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
+             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [P] +board  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -3080,6 +3080,42 @@ worktree directory."
       (cl-find-if (lambda (pair)
                     (string= (forge-cp--normalize-board-status (car pair)) needle))
                   status-options))))
+
+(defun forge-cp-ui-resolve-default-new-issue-status (status-options)
+  "Resolve the default Status column name for newly created issues.
+Checks `forge-cp-default-new-issue-status' first, then \"Backlog\", \"Todo\",
+\"Ready\", and finally the first non-\"Done\" entry in STATUS-OPTIONS."
+  (when status-options
+    (or (when-let* ((pref (and (stringp forge-cp-default-new-issue-status)
+                               (forge-cp-ui--find-status-option
+                                status-options forge-cp-default-new-issue-status))))
+          (car pref))
+        (cl-some (lambda (candidate)
+                   (car (forge-cp-ui--find-status-option status-options candidate)))
+                 '("Backlog" "Todo" "Ready"))
+        (car (cl-find-if (lambda (pair)
+                           (not (string= (forge-cp--normalize-board-status (car pair)) "done")))
+                         status-options))
+        (caar status-options))))
+
+(defun forge-cp-ui-auto-add-ticket-to-project (ticket &optional on-done)
+  "Automatically add newly created TICKET to the active Project v2 board.
+Respects `forge-cp-auto-add-created-issues' and uses
+`forge-cp-ui-resolve-default-new-issue-status' to pick the initial Status
+column.  If disabled or Project v2 metadata is unavailable, invokes ON-DONE
+with `(nil nil)' without signaling an error."
+  (let* ((meta (and forge-cp-auto-add-created-issues
+                    (forge-cp-ui--project-meta)))
+         (options (plist-get meta :status-options))
+         (target-status (forge-cp-ui-resolve-default-new-issue-status options)))
+    (if (and ticket
+             (plist-get meta :project-id)
+             (plist-get meta :status-field-id)
+             target-status)
+        (forge-cp-ui-transition-ticket-status ticket target-status t on-done)
+      (when (functionp on-done)
+        (funcall on-done nil nil))
+      nil)))
 
 (defun forge-cp-ui--surface-project-notice (notice)
   "Display non-fatal NOTICE in `*forge-control-plane*' header and echo area."

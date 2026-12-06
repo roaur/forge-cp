@@ -2370,5 +2370,84 @@
       (should (object-of-class-p (car (oref magit-root-section children))
                                  'forge-cp-repo-section)))))
 
+(ert-deftest forge-cp-test-resolve-default-new-issue-status ()
+  "Default status resolution prefers Backlog, Todo, Ready, or configured override."
+  (let ((kanban '(("Backlog" . "opt-1")
+                  ("Ready" . "opt-2")
+                  ("In progress" . "opt-3")
+                  ("Done" . "opt-4")))
+        (todo-board '(("Todo" . "opt-t")
+                      ("In Progress" . "opt-ip")
+                      ("Done" . "opt-d")))
+        (custom-board '(("Done" . "opt-done")
+                        ("Triage" . "opt-triage"))))
+    (let ((forge-cp-default-new-issue-status nil))
+      (should (equal (forge-cp-ui-resolve-default-new-issue-status kanban) "Backlog"))
+      (should (equal (forge-cp-ui-resolve-default-new-issue-status todo-board) "Todo"))
+      (should (equal (forge-cp-ui-resolve-default-new-issue-status custom-board) "Triage"))
+      (should-not (forge-cp-ui-resolve-default-new-issue-status nil)))
+    (let ((forge-cp-default-new-issue-status "Ready"))
+      (should (equal (forge-cp-ui-resolve-default-new-issue-status kanban) "Ready")))))
+
+(ert-deftest forge-cp-test-auto-add-ticket-to-project ()
+  "Auto-add delegates to `forge-cp-ui-transition-ticket-status' with Backlog."
+  (let* ((tkt (forge-cp-ticket-create
+               :id "roaur/forge-cp#99"
+               :short-id "#99"
+               :repo "roaur/forge-cp"
+               :number 99
+               :title "New issue"))
+         (captured nil)
+         (meta (list :project-id "PVT_2"
+                     :status-field-id "PVTSSF_1"
+                     :status-options '(("Backlog" . "opt-b")
+                                       ("Ready" . "opt-r")
+                                       ("Done" . "opt-d"))))
+         (forge-cp-ui-project-meta-fn (lambda () meta))
+         (forge-cp-auto-add-created-issues t)
+         (forge-cp-default-new-issue-status nil))
+    (cl-letf (((symbol-function 'forge-cp-ui-transition-ticket-status)
+               (lambda (ticket status quiet-p &optional on-done)
+                 (setq captured (list ticket status quiet-p))
+                 (when (functionp on-done) (funcall on-done t nil))
+                 t)))
+      (should (forge-cp-ui-auto-add-ticket-to-project tkt))
+      (should (equal (nth 1 captured) "Backlog"))
+      (should (eq (nth 2 captured) t)))
+    ;; Disabled via defcustom: graceful no-op and calls on-done with (nil nil).
+    (let ((forge-cp-auto-add-created-issues nil)
+          (cb-res :unset))
+      (should-not (forge-cp-ui-auto-add-ticket-to-project
+                   tkt (lambda (ok err) (setq cb-res (list ok err)))))
+      (should (equal cb-res '(nil nil))))))
+
+(ert-deftest forge-cp-test-quick-create-issue-auto-adds ()
+  "`forge-cp-agy--quick-create-issue' auto-adds the created ticket before dispatch."
+  (let* ((created (forge-cp-ticket-create
+                   :id "roaur/forge-cp#101"
+                   :short-id "#101"
+                   :repo "roaur/forge-cp"
+                   :number 101
+                   :title "Capture test"))
+         (auto-added nil)
+         (dispatched nil)
+         (forge-cp-agy-create-issue-fn
+          (lambda (_repo _title _body cb)
+            (funcall cb t created)))
+         (forge-cp-agy-auto-add-issue-fn
+          (lambda (tkt)
+            (setq auto-added tkt))))
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "roaur/forge-cp"))
+              ((symbol-function 'read-string) (lambda (&rest _) "Capture test"))
+              ((symbol-function 'forge-cp-inspect--open-compose)
+               (lambda (_hdr _allow-empty on-submit)
+                 (funcall on-submit "body text")))
+              ((symbol-function 'forge-cp-agy--open-dispatch-menu)
+               (lambda (tkt _cr)
+                 (setq dispatched tkt))))
+      (forge-cp-agy--quick-create-issue '(("roaur/forge-cp" . "/tmp/forge-cp")) "roaur/forge-cp")
+      (should (eq auto-added created))
+      (should (eq dispatched created)))))
+
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
