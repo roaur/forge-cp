@@ -26,8 +26,8 @@
 (require 'forge-cp-core)
 (require 'forge-cp-git)
 (require 'forge-cp-github)
+(require 'forge-cp-compose)
 (require 'forge-cp-ui)
-(require 'forge-cp-inspect)
 
 ;;;; External Declarations
 
@@ -35,6 +35,9 @@
 (defvar forge-cp-ci-repo)
 (defvar forge-cp-ui-capture-fn)
 (defvar forge-cp-ui-store-project-meta-fn)
+(defvar forge-cp-inspect--target-kind)
+(defvar forge-cp-inspect--target)
+(defvar forge-cp-inspect--parent-ticket)
 
 (declare-function compilation--message->loc "compile" (msg))
 (declare-function compilation--loc->file-struct "compile" (loc))
@@ -799,7 +802,7 @@ automatically rewrites a captured `hl-todo' comment (`TODO:' -> `TODO(#N):')."
                    (display-mode (if in-cp-p 'right-pane 'global))
                    (submitted nil))
               (setq completed-setup t)
-              (forge-cp-inspect--open-compose
+              (forge-cp-compose-open
                (format "Capture Issue (%s%s): %s" chosen-repo label-suffix title)
                t
                (lambda (body)
