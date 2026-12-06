@@ -285,5 +285,67 @@
         (when (buffer-live-p insp-buf) (kill-buffer insp-buf))
         (when (buffer-live-p cp-buf) (kill-buffer cp-buf))))))
 
+(ert-deftest forge-cp-test-inspect-bracket-section-and-heading-navigation ()
+  "`[[' and `]]' skip Inspector sections, sibling comments, and Markdown headings."
+  (should (eq (lookup-key forge-cp-inspect-mode-map (kbd "]]")) #'forge-cp-inspect-next-section))
+  (should (eq (lookup-key forge-cp-inspect-mode-map (kbd "[[")) #'forge-cp-inspect-prev-section))
+  (let* ((forge-cp-inspect--cache (make-hash-table :test 'equal))
+         (forge-cp-inspect--in-flight (make-hash-table :test 'equal))
+         (cr (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app"
+                                 :number 10 :title "PR 10" :status 'open :branch "gh-1/ten"))
+         (tkt (forge-cp-ticket-create :id "roaur/app#1" :short-id "app#1" :repo "roaur/app"
+                                      :number 1 :title "Story One" :board-status "In Progress"
+                                      :crs (list cr)))
+         (cm1 (forge-cp-comment-create :id "C1" :author "alice" :body "## Note 1\nHi"
+                                       :created-at "2026-12-01T00:00:00Z"))
+         (cm2 (forge-cp-comment-create :id "C2" :author "bob" :body "## Note 2\nOk"
+                                       :created-at "2026-12-02T00:00:00Z"))
+         (body "## Overview\nIntro\n## Details\nBody\n### Subdetail\nDeep\n## Summary\nDone"))
+    (puthash (forge-cp-inspect--ticket-cache-key tkt)
+             (list :ok t :title "Story One" :body body :state "OPEN"
+                   :comments (list cm1 cm2))
+             forge-cp-inspect--cache)
+    (with-temp-buffer
+      (forge-cp-inspect-mode)
+      (setq forge-cp-inspect--target-kind 'ticket
+            forge-cp-inspect--target tkt)
+      (forge-cp-inspect--render-buffer (current-buffer))
+      ;; Top-level sections: point-min -> Description -> Linked PRs -> Comments
+      (goto-char (point-min))
+      (forge-cp-inspect-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-inspect-body-section))
+      (forge-cp-inspect-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-inspect-prs-section))
+      (forge-cp-inspect-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-inspect-comments-group-section))
+      ;; Sibling comments: @alice <-> @bob
+      (goto-char (point-min))
+      (search-forward "@alice")
+      (beginning-of-line)
+      (forge-cp-inspect-next-section)
+      (should (looking-at-p "[[:space:]]*@bob"))
+      (forge-cp-inspect-prev-section)
+      (should (looking-at-p "[[:space:]]*@alice"))
+      ;; Markdown headings inside Description: ## skips ### Subdetail
+      (goto-char (point-min))
+      (search-forward "Overview")
+      (beginning-of-line)
+      (forge-cp-inspect-next-section)
+      (should (string-match-p "Details" (buffer-substring-no-properties
+                                         (line-beginning-position) (line-end-position))))
+      (forge-cp-inspect-next-section)
+      (should (string-match-p "Summary" (buffer-substring-no-properties
+                                         (line-beginning-position) (line-end-position))))
+      ;; Backward from ## Summary skips ### Subdetail -> ## Details -> ## Overview -> Description
+      (forge-cp-inspect-prev-section)
+      (should (string-match-p "Details" (buffer-substring-no-properties
+                                         (line-beginning-position) (line-end-position))))
+      (forge-cp-inspect-prev-section)
+      (should (string-match-p "Overview" (buffer-substring-no-properties
+                                          (line-beginning-position) (line-end-position))))
+      (forge-cp-inspect-prev-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-inspect-body-section))
+      (should (= (line-beginning-position) (oref (magit-current-section) start))))))
+
 (provide 'forge-cp-inspect-test)
 ;;; forge-cp-inspect-test.el ends here

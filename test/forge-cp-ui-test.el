@@ -978,5 +978,73 @@
       (forge-cp-ui-quit)
       (should quit-called))))
 
+(ert-deftest forge-cp-test-ui-bracket-sibling-navigation ()
+  "`[[' and `]]' skip board sections and siblings at the same level."
+  (should (eq (lookup-key forge-control-plane-mode-map (kbd "]]")) #'forge-cp-ui-next-section))
+  (should (eq (lookup-key forge-control-plane-mode-map (kbd "[[")) #'forge-cp-ui-prev-section))
+  (should (eq (lookup-key forge-control-plane-mode-map (kbd "]!")) #'forge-cp-ui-next-attention-item))
+  (should (eq (lookup-key forge-control-plane-mode-map (kbd "[!")) #'forge-cp-ui-prev-attention-item))
+  (let* ((cr1 (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app"
+                                  :number 1 :title "PR One" :status 'open :branch "gh-1/one"))
+         (cr2 (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app"
+                                  :number 2 :title "PR Two" :status 'open :branch "gh-1/two"))
+         (cr3 (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#2" :repo "roaur/app"
+                                  :number 3 :title "PR Three" :status 'open :branch "gh-2/three"))
+         (t1 (forge-cp-ticket-create :id "roaur/app#1" :short-id "app#1" :repo "roaur/app"
+                                     :number 1 :title "Story One" :board-status "In Progress"
+                                     :crs (list cr1 cr2)))
+         (t2 (forge-cp-ticket-create :id "roaur/app#2" :short-id "app#2" :repo "roaur/app"
+                                     :number 2 :title "Story Two" :board-status "In Progress"
+                                     :crs (list cr3)))
+         (t3 (forge-cp-ticket-create :id "roaur/web#3" :short-id "web#3" :repo "roaur/web"
+                                     :number 3 :title "Story Three" :board-status "In Progress")))
+    (with-temp-buffer
+      (forge-control-plane-mode)
+      (setq forge-cp-ui--group-by 'repo)
+      (forge-cp-ui-render (list t1 t2 t3) (list :project-title "P"))
+      ;; From header banner at point-min, ]] enters first Repo section
+      (goto-char (point-min))
+      (forge-cp-ui-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-repo-section))
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/app"))
+      ;; ]] skips to next Repo without descending into app's children
+      (forge-cp-ui-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-repo-section))
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/web"))
+      ;; At last Repo (even when expanded), ]] does not dive into child Story 3
+      (let ((web-pos (point)))
+        (forge-cp-ui-next-section)
+        (should (= (point) web-pos)))
+      ;; [[ returns to app, and stops at app without jumping into header banner
+      (forge-cp-ui-prev-section)
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/app"))
+      (let ((app-pos (point)))
+        (forge-cp-ui-prev-section)
+        (should (= (point) app-pos)))
+      ;; Story level: Story One -> Story Two -> web (never diving into PR Three)
+      (goto-char (point-min))
+      (search-forward "Story One")
+      (beginning-of-line)
+      (forge-cp-ui-next-section)
+      (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#2"))
+      (forge-cp-ui-next-section)
+      (should (object-of-class-p (magit-current-section) 'forge-cp-repo-section))
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/web"))
+      ;; CR level + numeric count
+      (goto-char (point-min))
+      (search-forward "PR One")
+      (beginning-of-line)
+      (forge-cp-ui-next-section)
+      (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/two"))
+      (forge-cp-ui-prev-section)
+      (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/one"))
+      (goto-char (point-min))
+      (search-forward "Story One")
+      (beginning-of-line)
+      (forge-cp-ui-next-section 2)
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/web"))
+      (forge-cp-ui-prev-section 1)
+      (should (equal (forge-cp-ui--repo-at-point) "roaur/app")))))
+
 (provide 'forge-cp-ui-test)
 ;;; forge-cp-ui-test.el ends here
