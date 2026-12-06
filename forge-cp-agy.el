@@ -1213,10 +1213,13 @@ Optional ON-COMPLETE receives `(:ok-count N :fail-count M :results LIST)'."
 (defun forge-cp-agy--format-issue-candidate (ticket)
   "Format `forge-cp-ticket' TICKET as a picker candidate string."
   (let* ((id (or (forge-cp-ticket-id ticket) (forge-cp-ticket-short-id ticket) ""))
-         (title (or (forge-cp-ticket-title ticket) ""))
+         (raw-title (replace-regexp-in-string
+                     "[ \t\n\r]+" " "
+                     (string-trim (or (forge-cp-ticket-title ticket) ""))))
+         (title (truncate-string-to-width raw-title 72 nil nil "…"))
          (labels (forge-cp-ticket-labels ticket))
          (lbl-str (if labels (format "  [%s]" (string-join labels ", ")) "")))
-    (format "%-32s  %s%s" id title lbl-str)))
+    (format "%-24s  %s%s" id title lbl-str)))
 
 (defun forge-cp-agy--quick-create-issue (repos &optional default-repo)
   "Prompt for repo, title, and Markdown body to create a new GitHub issue.

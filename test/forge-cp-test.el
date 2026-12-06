@@ -3118,6 +3118,54 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
       (delete-directory wt-dir t)
       (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
 
+(ert-deftest forge-cp-test-issue-picker-alignment-and-truncation ()
+  "Issue picker truncates long titles to window budget and aligns Marginalia."
+  (let* ((long-title
+          (concat "There needs to be a way to access the services on disco "
+                  "without needing ports and using names instead of raw IPs"))
+         (tkt-long (forge-cp-ticket-create
+                    :id "roaur/homelab-infra#2" :short-id "homelab-infra#2"
+                    :repo "roaur/homelab-infra" :number 2
+                    :title long-title
+                    :board-status "Off-board"))
+         (tkt-short (forge-cp-ticket-create
+                     :id "roaur/wordstream#1" :short-id "wordstream#1"
+                     :repo "roaur/wordstream" :number 1
+                     :title "Podman?"
+                     :board-status "Active"
+                     :labels '("enhancement")))
+         (captured-cands nil))
+    (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 120))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 (setq captured-cands (funcall table "" nil t))
+                 (car captured-cands))))
+      (forge-cp-doom-read-issue "Pick: " (list tkt-long tkt-short))
+      (let* ((cand-long (car captured-cands))
+             (cand-short (cadr captured-cands))
+             (ann-long (forge-cp-doom-issue-annotation cand-long))
+             (marg-long (forge-cp-doom-marginalia-annotate-issue cand-long))
+             (marg-short (forge-cp-doom-marginalia-annotate-issue cand-short)))
+        ;; Candidate width is bounded and long title is cleanly ellipsized
+        (should (< (string-width cand-long) 95))
+        (should (string-suffix-p "…" cand-long))
+        ;; Repo color face is applied to repo segment inside ID
+        (let ((repo-pos (string-match "homelab-infra" cand-long)))
+          (should repo-pos)
+          (should (eq (get-text-property repo-pos 'face cand-long)
+                      (forge-cp-ui-repo-face "roaur/homelab-infra"))))
+        ;; Duplicate repo-short is not repeated in Marginalia annotation
+        (should-not (string-match-p "homelab-infra" marg-long))
+        (should-not (string-match-p "wordstream" marg-short))
+        ;; Marginalia alignment marker is set on leading space
+        (should (get-text-property 0 'marginalia--align marg-long))
+        (should (get-text-property 0 'marginalia--align marg-short))
+        ;; Standard annotation-function uses :align-to display space
+        (should (equal (car (get-text-property 0 'display ann-long)) 'space))
+        ;; Labels are bracketed cleanly without trailing whitespace
+        (should (string-match-p "\\[enhancement\\]" marg-short))
+        (should-not (string-suffix-p " " marg-short))))))
+
 (ert-deftest forge-cp-test-worktree-workspace-jump ()
   "Pressing `W' switches to dedicated Doom workspace `<repo>#<N>' at worktree."
   (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))

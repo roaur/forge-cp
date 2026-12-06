@@ -32,6 +32,9 @@
 (defvar +doom-dashboard-menu-sections)
 (defvar +doom-dashboard-functions)
 (defvar marginalia-annotators)
+(defvar marginalia-align)
+(defvar marginalia-align-offset)
+(defvar marginalia--cand-width-step)
 (defvar embark-keymap-alist)
 (defvar embark-general-map)
 (defvar persp-mode)
@@ -502,12 +505,94 @@ can resolve the target even after exiting the minibuffer.")
           :labels labels
           :worktree-badge wt-badge)))
 
-(defun forge-cp-doom-format-issue-candidate (ticket)
-  "Format TICKET as a clean completion candidate string."
-  (let* ((id (or (forge-cp-ticket-id ticket) (forge-cp-ticket-short-id ticket) ""))
-         (title (or (forge-cp-ticket-title ticket) "")))
-    (propertize (format "%-32s  %s" id title)
+(defun forge-cp-doom--normalize-issue-title (title)
+  "Collapse whitespace and newlines in issue TITLE for single-line display."
+  (replace-regexp-in-string "[ \t\n\r]+" " " (string-trim (or title ""))))
+
+(defun forge-cp-doom--format-issue-id-cell (ticket width)
+  "Format TICKET identifier styled by owner/repo/#N and padded to WIDTH."
+  (let* ((id (or (forge-cp-ticket-id ticket)
+                 (forge-cp-ticket-short-id ticket)
+                 ""))
+         (repo (forge-cp-ticket-repo ticket))
+         (styled
+          (if (string-match "\\`\\([^/]+/\\)\\([^#]+\\)\\(#[0-9]+\\)\\'" id)
+              (let* ((owner-part (match-string 1 id))
+                     (repo-part (match-string 2 id))
+                     (num-part (match-string 3 id))
+                     (repo-key (or repo (concat owner-part repo-part))))
+                (concat
+                 (propertize owner-part 'face 'forge-cp-header-meta)
+                 (propertize repo-part 'face (forge-cp-ui-repo-face repo-key))
+                 (propertize num-part 'face 'forge-cp-ticket-id)))
+            (propertize id 'face 'forge-cp-ticket-id))))
+    (forge-cp-ui--pad-right styled width)))
+
+(defun forge-cp-doom-format-issue-candidate (ticket &optional id-width title-width)
+  "Format TICKET as a clean, bounded completion candidate string.
+ID-WIDTH defaults to 24 and TITLE-WIDTH defaults to 64 when omitted."
+  (let* ((id-w (or id-width 24))
+         (title-w (or title-width 64))
+         (id-cell (forge-cp-doom--format-issue-id-cell ticket id-w))
+         (raw-title (forge-cp-doom--normalize-issue-title
+                     (forge-cp-ticket-title ticket)))
+         (title-str (if (> title-w 0)
+                        (truncate-string-to-width raw-title title-w nil nil "…")
+                      raw-title)))
+    (propertize (concat id-cell "  " title-str)
                 'forge-cp-ticket ticket)))
+
+(defun forge-cp-doom--compute-issue-picker-layout (metas)
+  "Compute adaptive column-width plist for enriched issue METAS."
+  (let* ((win (or (active-minibuffer-window)
+                  (minibuffer-selected-window)
+                  (selected-window)))
+         (win-w (max 76 (if (and win (window-live-p win))
+                            (window-width win)
+                          (frame-width))))
+         (max-id 0)
+         (max-status 0)
+         (max-lbl 0)
+         (has-wt nil)
+         (max-raw-title 0))
+    (dolist (meta metas)
+      (let* ((tkt (plist-get meta :ticket))
+             (id (or (forge-cp-ticket-id tkt) (forge-cp-ticket-short-id tkt) ""))
+             (title (forge-cp-doom--normalize-issue-title (forge-cp-ticket-title tkt)))
+             (status (or (plist-get meta :board-status) ""))
+             (labels (plist-get meta :labels))
+             (lbl-str (if labels (format "[%s]" (string-join labels ", ")) ""))
+             (wt (or (plist-get meta :worktree-badge) "")))
+        (setq max-id (max max-id (string-width id))
+              max-status (max max-status (string-width status))
+              max-lbl (max max-lbl (string-width lbl-str))
+              max-raw-title (max max-raw-title (string-width title)))
+        (unless (string-empty-p wt)
+          (setq has-wt t))))
+    (let* ((id-w (max 16 (min 30 max-id)))
+           (status-w (max 7 (min 14 max-status)))
+           (lbl-w (if (> max-lbl 0)
+                      (max 8 (min (if (< win-w 90) 18 24) max-lbl))
+                    0))
+           (wt-w (if has-wt 5 0))
+           (ann-w (+ 2 status-w
+                     (if (> lbl-w 0) (+ 2 lbl-w) 0)
+                     (if (> wt-w 0) (+ 2 wt-w) 0)))
+           (step-pad (if (bound-and-true-p marginalia--cand-width-step)
+                         marginalia--cand-width-step
+                       10))
+           (align-off (if (bound-and-true-p marginalia-align-offset)
+                          marginalia-align-offset
+                        0))
+           (avail-cand (- win-w ann-w step-pad align-off 2))
+           (title-w (max 20 (min 84 (- avail-cand id-w 2))))
+           (max-cand-w (+ id-w 2 (min title-w max-raw-title))))
+      (list :id-w id-w
+            :title-w title-w
+            :status-w status-w
+            :lbl-w lbl-w
+            :wt-w wt-w
+            :ann-col (+ max-cand-w 2)))))
 
 (defun forge-cp-doom--lookup-issue-meta (cand)
   "Resolve enriched issue metadata plist for completion candidate CAND."
@@ -531,47 +616,80 @@ can resolve the target even after exiting the minibuffer.")
                      :board-status "Open")))
           (forge-cp-doom-enrich-issue-metadata tkt)))))
 
+(defun forge-cp-doom--format-issue-annotation (meta &optional marginalia-p)
+  "Format aligned metadata annotation string for enriched issue META.
+When MARGINALIA-P is non-nil, prepend a `marginalia--align' space marker so
+Marginalia aligns all candidate columns cleanly."
+  (let* ((layout (plist-get meta :layout))
+         (status-w (or (plist-get layout :status-w) 12))
+         (lbl-w (if layout (plist-get layout :lbl-w) 18))
+         (wt-w (if layout (plist-get layout :wt-w) 5))
+         (ann-col (plist-get layout :ann-col))
+         (status (or (plist-get meta :board-status) ""))
+         (labels (plist-get meta :labels))
+         (lbl-raw (if labels (format "[%s]" (string-join labels ", ")) ""))
+         (wt-badge (or (plist-get meta :worktree-badge) ""))
+         (status-face (cond
+                       ((member (downcase status) '("todo" "backlog"))
+                        'forge-cp-ticket-status-todo)
+                       ((string= status "Off-board")
+                        'forge-cp-header-meta)
+                       ((member (downcase status) '("done" "merged" "closed"))
+                        'forge-cp-status-merged)
+                       (t 'forge-cp-ticket-status-active)))
+         (wt-face (if (string-suffix-p "*]" wt-badge)
+                      'forge-cp-local-dirty
+                    'forge-cp-ci-pass))
+         (right-align-p (and marginalia-p
+                             (eq (bound-and-true-p marginalia-align) 'right)))
+         (need-wt-pad (or right-align-p (not (string-empty-p wt-badge))))
+         (need-lbl-pad (or need-wt-pad (not (string-empty-p lbl-raw))))
+         (status-cell (propertize
+                       (if need-lbl-pad
+                           (forge-cp-ui--pad-right status status-w)
+                         (truncate-string-to-width status status-w nil nil "…"))
+                       'face status-face))
+         (lbl-cell
+          (cond
+           ((<= lbl-w 0) "")
+           (need-wt-pad
+            (concat "  "
+                    (propertize (forge-cp-ui--pad-right lbl-raw lbl-w)
+                                'face 'forge-cp-header-meta)))
+           ((not (string-empty-p lbl-raw))
+            (concat "  "
+                    (propertize (truncate-string-to-width lbl-raw lbl-w nil nil "…")
+                                'face 'forge-cp-header-meta)))
+           (t "")))
+         (wt-cell
+          (cond
+           ((not (string-empty-p wt-badge))
+            (concat "  "
+                    (propertize (if right-align-p
+                                    (forge-cp-ui--pad-right wt-badge wt-w)
+                                  wt-badge)
+                                'face wt-face)))
+           ((and right-align-p (> wt-w 0))
+            (make-string (+ 2 wt-w) ?\s))
+           (t "")))
+         (body (concat status-cell lbl-cell wt-cell)))
+    (unless (string-empty-p body)
+      (if marginalia-p
+          (concat (propertize " " 'marginalia--align t) "  " body)
+        (if ann-col
+            (concat (propertize " " 'display `(space :align-to ,ann-col)) body)
+          (concat "  " body))))))
+
 (defun forge-cp-doom-issue-annotation (cand)
   "Standard `annotation-function' for `forge-cp-issue' completion candidates."
   (when-let* ((meta (forge-cp-doom--lookup-issue-meta cand)))
-    (let* ((status (plist-get meta :board-status))
-           (labels (plist-get meta :labels))
-           (wt-badge (plist-get meta :worktree-badge))
-           (lbl-str (when labels (format "[%s]" (string-join labels ", "))))
-           (parts (delq nil (list status lbl-str wt-badge))))
-      (when parts
-        (propertize (concat "  " (string-join parts "  "))
-                    'face 'forge-cp-header-meta)))))
+    (forge-cp-doom--format-issue-annotation meta nil)))
 
 (defun forge-cp-doom-marginalia-annotate-issue (cand)
   "Marginalia annotator for `forge-cp-issue' candidate CAND.
-Displays repository, Project v2 board status, labels, and worktree badge."
+Displays Project v2 board status, labels, and worktree badge aligned cleanly."
   (when-let* ((meta (forge-cp-doom--lookup-issue-meta cand)))
-    (let* ((repo (or (plist-get meta :repo) ""))
-           (repo-short (forge-cp-ui--repo-short-name repo))
-           (status (or (plist-get meta :board-status) ""))
-           (labels (plist-get meta :labels))
-           (lbl-str (if labels (string-join labels ", ") ""))
-           (wt-badge (or (plist-get meta :worktree-badge) ""))
-           (status-face (cond
-                         ((member (downcase status) '("todo" "backlog"))
-                          'forge-cp-ticket-status-todo)
-                         ((string= status "Off-board")
-                          'forge-cp-header-meta)
-                         (t 'forge-cp-ticket-status-active))))
-      (concat
-       "  "
-       (propertize (forge-cp-ui--pad-right repo-short 16)
-                   'face (forge-cp-ui-repo-face repo))
-       " "
-       (propertize (forge-cp-ui--pad-right status 12)
-                   'face status-face)
-       " "
-       (propertize (forge-cp-ui--pad-right lbl-str 20)
-                   'face 'forge-cp-header-meta)
-       (if (string-empty-p wt-badge)
-           ""
-         (concat " " (propertize wt-badge 'face 'forge-cp-ci-pass)))))))
+    (forge-cp-doom--format-issue-annotation meta t)))
 
 (with-eval-after-load 'marginalia
   (when (boundp 'marginalia-annotators)
@@ -592,11 +710,18 @@ Returns `(KIND . VALUE)':
          (default (plist-get opts :default))
          (board-map (forge-cp-doom--build-ticket-lookup))
          (worktrees (forge-cp-doom--current-worktrees))
+         (metas (mapcar (lambda (tkt)
+                          (forge-cp-doom-enrich-issue-metadata tkt board-map worktrees))
+                        issues))
+         (layout (forge-cp-doom--compute-issue-picker-layout metas))
+         (id-w (plist-get layout :id-w))
+         (title-w (plist-get layout :title-w))
          (candidates nil))
-    (dolist (tkt issues)
-      (let* ((meta (forge-cp-doom-enrich-issue-metadata tkt board-map worktrees))
-             (cand (forge-cp-doom-format-issue-candidate (plist-get meta :ticket))))
-        (puthash cand meta forge-cp-doom--issue-candidates)
+    (dolist (meta metas)
+      (let* ((rich-meta (append meta (list :layout layout)))
+             (cand (forge-cp-doom-format-issue-candidate
+                    (plist-get rich-meta :ticket) id-w title-w)))
+        (puthash cand rich-meta forge-cp-doom--issue-candidates)
         (push cand candidates)))
     (setq candidates (nreverse candidates))
     (when allow-create
