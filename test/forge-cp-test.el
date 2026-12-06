@@ -2002,7 +2002,28 @@
             (lambda (_payload cb)
               (funcall cb t (list :conversation-id "conv-auto-1")))))
       (forge-cp-agy--execute-dispatch session nil)
-      (should (equal transitions '(("PVTI_7" . "opt_ip")))))))
+      (should (equal transitions '(("PVTI_7" . "opt_ip")))))
+    ;; Backlog & Ready also auto-transition, and fall back to "Active" column.
+    (let ((tkt-backlog (forge-cp-ticket-create :id "roaur/app#9" :short-id "app#9"
+                                               :repo "roaur/app" :number 9 :title "Backlog item"
+                                               :board-status "Backlog" :project-item-id "PVTI_9"))
+          (tkt-ready (forge-cp-ticket-create :id "roaur/app#10" :short-id "app#10"
+                                             :repo "roaur/app" :number 10 :title "Ready item"
+                                             :board-status "Ready" :project-item-id "PVTI_10"))
+          (forge-cp-auto-transition-on-dispatch t)
+          (forge-cp-ui-project-meta-fn
+           (lambda () (list :project-id "PVT_1"
+                            :status-field-id "PVTSSF_1"
+                            :status-options '(("Backlog" . "opt_bl")
+                                              ("Ready" . "opt_rd")
+                                              ("Active" . "opt_act")
+                                              ("Done" . "opt_done"))))))
+      (setq transitions nil)
+      (should (forge-cp-ui-maybe-auto-transition-ticket tkt-backlog))
+      (should (forge-cp-ui-maybe-auto-transition-ticket tkt-ready))
+      (should (equal (nreverse transitions)
+                     '(("PVTI_9" . "opt_act")
+                       ("PVTI_10" . "opt_act")))))))
 
 (ert-deftest forge-cp-test-markdown-checklist-toggle-pure ()
   (let ((body (concat "Overview\n"
@@ -2881,7 +2902,8 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
             (forge-cp-ui-toggle-kpi-slice 'todo)
             (should (null forge-cp-ui--active-filter))
             (should (string-match-p "Active story" (buffer-string)))
-            (should-not (string-match-p "Todo backlog story" (buffer-string))))
+            (should-not (string-match-p "Todo backlog story" (buffer-string)))
+            (should-not (string-match-p "Other repo backlog" (buffer-string))))
         (setq forge-cp--cache orig-cache
               forge-cp-inspect-follow-mode-enabled orig-follow)
         (when (timerp forge-cp-inspect--follow-timer)
@@ -3497,6 +3519,85 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
       (delete-directory tmp-root t)
       (when (get-buffer report-buf-name) (kill-buffer report-buf-name))
       (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-started-backlog-surfaces-in-active ()
+  "Started Backlog/Todo tickets surface into Active even if not moved on board."
+  (let* ((t-bl-idle (forge-cp-ticket-create :id "roaur/app#10" :short-id "app#10"
+                                            :repo "roaur/app" :number 10
+                                            :title "Unstarted backlog" :board-status "Backlog"))
+         (t-bl-wt (forge-cp-ticket-create :id "roaur/app#11" :short-id "app#11"
+                                          :repo "roaur/app" :number 11
+                                          :title "Started backlog wt" :board-status "Backlog"
+                                          :project-item-id "PVTI_11"))
+         (t-bl-pr (forge-cp-ticket-create :id "roaur/app#12" :short-id "app#12"
+                                          :repo "roaur/app" :number 12
+                                          :title "Started backlog PR" :board-status "Backlog"))
+         (t-bl-reopened (forge-cp-ticket-create :id "roaur/app#13" :short-id "app#13"
+                                                :repo "roaur/app" :number 13
+                                                :title "Reopened closed PR" :board-status "Backlog"))
+         (t-bl-xorg (forge-cp-ticket-create :id "otherorg/core#14" :short-id "core#14"
+                                            :repo "otherorg/core" :number 14
+                                            :title "Cross-org backlog" :board-status "Backlog"))
+         (t-done (forge-cp-ticket-create :id "roaur/app#15" :short-id "app#15"
+                                         :repo "roaur/app" :number 15
+                                         :title "Finished item" :board-status "Done"))
+         ;; Merged PR appearing before open PR for #12 should be preserved when #12 surfaces.
+         (pr-12-merged (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#12"
+                                           :repo "roaur/app" :number 200 :title "Prep PR"
+                                           :status 'merged :branch "gh-12/prep"))
+         (pr-12-open (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#12"
+                                         :repo "roaur/app" :number 201 :title "Main PR"
+                                         :status 'open :branch "gh-12/main"))
+         ;; Closed PR on #13, but user checked out a local worktree on that branch.
+         (pr-13-closed (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#13"
+                                           :repo "roaur/app" :number 202 :title "Old PR"
+                                           :status 'closed :branch "gh-13/retry"))
+         ;; Merged PR on Done #15 with leftover worktree must not resurrect Done ticket.
+         (pr-15-merged (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#15"
+                                           :repo "roaur/app" :number 203 :title "Done PR"
+                                           :status 'merged :branch "gh-15/done"))
+         (wt-11 (forge-cp-worktree-create :repo "roaur/app" :repo-root "/tmp/app"
+                                          :branch "gh-11/work" :path "/tmp/wt/gh-11"))
+         (wt-13 (forge-cp-worktree-create :repo "roaur/app" :repo-root "/tmp/app"
+                                          :branch "gh-13/retry" :path "/tmp/wt/gh-13"
+                                          :dirty t))
+         (wt-14 (forge-cp-worktree-create :repo "roaur/web" :repo-root "/tmp/web"
+                                          :branch "core-14/integrate" :path "/tmp/wt/core-14"))
+         (wt-15 (forge-cp-worktree-create :repo "roaur/app" :repo-root "/tmp/app"
+                                          :branch "gh-15/done" :path "/tmp/wt/gh-15"))
+         (forge-cp-tracker-repo nil)
+         (tickets-active (forge-cp-build-tickets
+                          (list t-bl-idle t-bl-wt t-bl-pr t-bl-reopened t-bl-xorg t-done)
+                          (list pr-12-merged pr-12-open pr-13-closed pr-15-merged)
+                          (list wt-11 wt-13 wt-14 wt-15)
+                          nil))
+         (tickets-with-todo (forge-cp-build-tickets
+                             (list t-bl-idle t-bl-wt t-bl-pr t-bl-reopened t-bl-xorg t-done)
+                             (list pr-12-merged pr-12-open pr-13-closed pr-15-merged)
+                             (list wt-11 wt-13 wt-14 wt-15)
+                             t)))
+    ;; Default active board: unstarted #10 and Done #15 hidden; all started Backlog items visible.
+    (should (equal (mapcar #'forge-cp-ticket-id tickets-active)
+                   '("roaur/app#12" "roaur/app#11" "roaur/app#13" "otherorg/core#14")))
+    (let ((s11 (cl-find "roaur/app#11" tickets-active :key #'forge-cp-ticket-id :test #'equal))
+          (s12 (cl-find "roaur/app#12" tickets-active :key #'forge-cp-ticket-id :test #'equal)))
+      (should (equal (forge-cp-ticket-board-status s11) "Active"))
+      (should (equal (forge-cp-ticket-project-item-id s11) "PVTI_11"))
+      (should (equal (mapcar #'forge-cp-cr-status (forge-cp-ticket-crs s12))
+                     '(open merged)))
+      ;; KPI 'active filter includes checked-out worktrees on started Backlog tickets
+      (let ((only-active (forge-cp-ui-filter-tickets tickets-active 'active)))
+        (should (equal (mapcar #'forge-cp-ticket-id only-active)
+                       '("roaur/app#11" "roaur/app#13" "otherorg/core#14")))))
+    ;; Merged PR with stale worktree and no live session is not active work
+    (should-not (forge-cp-ui--cr-active-work-p
+                 (forge-cp-cr-create :forge 'github :repo "roaur/app" :number 203
+                                     :status 'merged :worktree wt-15)))
+    ;; With Todo: ON, unstarted #10 is dimmed todo while started #11 is active (not unstarted-todo)
+    (let ((u10 (cl-find "roaur/app#10" tickets-with-todo :key #'forge-cp-ticket-id :test #'equal))
+          (u11 (cl-find "roaur/app#11" tickets-with-todo :key #'forge-cp-ticket-id :test #'equal)))
+      (should (forge-cp-ui--ticket-unstarted-todo-p u10))
+      (should-not (forge-cp-ui--ticket-unstarted-todo-p u11)))))
 
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here

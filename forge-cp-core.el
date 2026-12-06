@@ -215,10 +215,11 @@ Both `doom-modeline' (via `misc-info') and vanilla Emacs mode-line display
   :group 'forge-cp)
 
 (defcustom forge-cp-auto-transition-on-dispatch t
-  "When non-nil, move `Todo' Stories to `In Progress' on agent dispatch.
-Applies automatically when dispatching an Antigravity session (`A') or
-launching a fresh coding-agent terminal (`a') against a Story currently
-in the \"Todo\" Project v2 column."
+  "When non-nil, move `Backlog'/`Todo'/`Ready' Stories to active status on start.
+Applies automatically when dispatching an Antigravity session (`A'),
+launching a fresh coding-agent terminal (`a'), or creating a Story
+worktree (`w') against a Story currently in \"Backlog\", \"Todo\", or
+\"Ready\"."
   :type 'boolean
   :group 'forge-cp)
 
@@ -846,18 +847,22 @@ stats."
 (defun forge-cp-build-tickets (board-tickets pr-records worktrees include-todo-p
                                              &optional extra-metadata)
   "Join BOARD-TICKETS, PR-RECORDS, and WORKTREES into ordered tickets.
-When INCLUDE-TODO-P is non-nil, include \"Todo\" board stories (always excluding
-\"Done\").  Optional EXTRA-METADATA is a list of `forge-cp-ticket' structs used
-solely to enrich titles/URLs of auto-surfaced off-board tickets without adding
-them to the board.  Auto-surfaces active off-board tickets referenced by
-open/draft PRs or local issue-prefixed branches without resurrecting
-done/closed tickets solely for merged/closed PRs."
+When INCLUDE-TODO-P is non-nil, include \"Todo\" and \"Backlog\" board stories
+\(always excluding \"Done\").  Optional EXTRA-METADATA is a list of
+`forge-cp-ticket' structs used solely to enrich titles/URLs of auto-surfaced
+off-board tickets without adding them to the board.  Auto-surfaces active
+off-board, \"Todo\", and \"Backlog\" tickets referenced by open/draft PRs or
+local issue-prefixed branches/worktrees without resurrecting done/closed tickets
+solely for merged/closed PRs."
   (let* ((metadata-map (make-hash-table :test 'equal))
+         (board-status-map (make-hash-table :test 'equal))
          (ticket-map (make-hash-table :test 'equal))
+         (non-done-board-tickets nil)
          (board-active-order nil)
          (board-todo-order nil)
          (surfaced-order nil)
          (unlinked-crs nil)
+         (deferred-prs (make-hash-table :test 'equal))
          (pr-dedup (make-hash-table :test 'equal))
          (pr-order nil)
          (pr-by-repo-branch (make-hash-table :test 'equal)))
@@ -874,10 +879,13 @@ done/closed tickets solely for merged/closed PRs."
                            (forge-cp-ticket-board-status tkt))))
         (when tid
           (puthash tid tkt metadata-map)
+          (puthash tid norm-status board-status-map)
+          (unless (string= norm-status "done")
+            (push tkt non-done-board-tickets))
           (cond
            ((string= norm-status "done")
             nil)
-           ((string= norm-status "todo")
+           ((forge-cp-ticket-todo-p tkt)
             (when include-todo-p
               (let ((copy (copy-forge-cp-ticket tkt)))
                 (setf (forge-cp-ticket-crs copy) nil)
@@ -890,102 +898,117 @@ done/closed tickets solely for merged/closed PRs."
               (push tid board-active-order)))))))
     (setq board-active-order (nreverse board-active-order))
     (setq board-todo-order (nreverse board-todo-order))
+    (setq non-done-board-tickets (nreverse non-done-board-tickets))
 
-    ;; Active tickets list used for branch disambiguation.
-    (let ((active-tickets
-           (mapcar (lambda (tid) (gethash tid ticket-map))
-                   (append board-active-order board-todo-order))))
+    ;; Known non-Done tickets list used for branch disambiguation (includes
+    ;; Todo/Backlog board items even when `include-todo-p' is nil).
+    (let ((active-tickets (copy-sequence non-done-board-tickets)))
 
-      ;; 2. Deduplicate PR records by (repo . number).
-      (dolist (pr pr-records)
-        (let* ((key (cons (forge-cp-cr-repo pr) (forge-cp-cr-number pr)))
-               (existing (gethash key pr-dedup)))
-          (if existing
-              (puthash key (forge-cp--merge-cr-records existing pr) pr-dedup)
-            (puthash key (copy-forge-cp-cr pr) pr-dedup)
-            (push key pr-order))))
-      (setq pr-order (nreverse pr-order))
+      (cl-flet ((surface-ticket (tid)
+                  (let ((tkt (forge-cp--make-placeholder-ticket tid metadata-map))
+                        (prior (nreverse (gethash tid deferred-prs))))
+                    (remhash tid deferred-prs)
+                    (when prior
+                      (setf (forge-cp-ticket-crs tkt) prior))
+                    (puthash tid tkt ticket-map)
+                    (push tid surfaced-order)
+                    (push tkt active-tickets)
+                    tkt)))
 
-      ;; 3. Resolve ticket-id for each deduplicated PR and index by (repo . branch).
-      (let ((resolved-prs nil))
-        (dolist (key pr-order)
-          (let* ((pr (gethash key pr-dedup))
-                 (explicit-id (forge-cp-cr-ticket-id pr))
-                 (resolved-id
-                  (cond
-                   ((and explicit-id
-                         (not (string-empty-p explicit-id))
-                         (not (equal explicit-id "UNLINKED")))
-                    explicit-id)
-                   ((forge-cp-extract-body-ticket-id
-                     (forge-cp-cr-body pr) (forge-cp-cr-repo pr)))
-                   ((forge-cp-extract-branch-ticket-id
-                     (forge-cp-cr-branch pr) (forge-cp-cr-repo pr) active-tickets))
-                   (t "UNLINKED"))))
-            (setf (forge-cp-cr-ticket-id pr) resolved-id)
-            (push pr resolved-prs)
-            (when (and (forge-cp-cr-repo pr) (forge-cp-cr-branch pr))
-              (let* ((rb-key (cons (forge-cp-cr-repo pr) (forge-cp-cr-branch pr)))
-                     (cur (gethash rb-key pr-by-repo-branch)))
-                ;; Prefer lower status rank (open/draft over merged/closed) for worktree attach.
-                (when (or (null cur)
-                          (< (forge-cp--cr-status-rank (forge-cp-cr-status pr))
-                             (forge-cp--cr-status-rank (forge-cp-cr-status cur))))
-                  (puthash rb-key pr pr-by-repo-branch))))))
-        (setq resolved-prs (nreverse resolved-prs))
+        ;; 2. Deduplicate PR records by (repo . number).
+        (dolist (pr pr-records)
+          (let* ((key (cons (forge-cp-cr-repo pr) (forge-cp-cr-number pr)))
+                 (existing (gethash key pr-dedup)))
+            (if existing
+                (puthash key (forge-cp--merge-cr-records existing pr) pr-dedup)
+              (puthash key (copy-forge-cp-cr pr) pr-dedup)
+              (push key pr-order))))
+        (setq pr-order (nreverse pr-order))
 
-        ;; 4. Attach PRs to tickets (or UNLINKED).
-        (dolist (pr resolved-prs)
-          (let ((tid (forge-cp-cr-ticket-id pr)))
-            (cond
-             ((equal tid "UNLINKED")
-              (when (forge-cp--cr-active-p pr)
-                (push pr unlinked-crs)))
-             ((gethash tid ticket-map)
-              (let ((tkt (gethash tid ticket-map)))
-                (setf (forge-cp-ticket-crs tkt)
-                      (append (forge-cp-ticket-crs tkt) (list pr)))))
-             ((forge-cp--cr-active-p pr)
-              (let ((tkt (forge-cp--make-placeholder-ticket tid metadata-map)))
-                (setf (forge-cp-ticket-crs tkt) (list pr))
-                (puthash tid tkt ticket-map)
-                (push tid surfaced-order)
-                (push tkt active-tickets))))))
+        ;; 3. Resolve ticket-id for each deduplicated PR and index by (repo . branch).
+        (let ((resolved-prs nil))
+          (dolist (key pr-order)
+            (let* ((pr (gethash key pr-dedup))
+                   (explicit-id (forge-cp-cr-ticket-id pr))
+                   (resolved-id
+                    (cond
+                     ((and explicit-id
+                           (not (string-empty-p explicit-id))
+                           (not (equal explicit-id "UNLINKED")))
+                      explicit-id)
+                     ((forge-cp-extract-body-ticket-id
+                       (forge-cp-cr-body pr) (forge-cp-cr-repo pr)))
+                     ((forge-cp-extract-branch-ticket-id
+                       (forge-cp-cr-branch pr) (forge-cp-cr-repo pr) active-tickets))
+                     (t "UNLINKED"))))
+              (setf (forge-cp-cr-ticket-id pr) resolved-id)
+              (push pr resolved-prs)
+              (when (and (forge-cp-cr-repo pr) (forge-cp-cr-branch pr))
+                (let* ((rb-key (cons (forge-cp-cr-repo pr) (forge-cp-cr-branch pr)))
+                       (cur (gethash rb-key pr-by-repo-branch)))
+                  ;; Prefer lower status rank (open/draft over merged/closed) for worktree attach.
+                  (when (or (null cur)
+                            (< (forge-cp--cr-status-rank (forge-cp-cr-status pr))
+                               (forge-cp--cr-status-rank (forge-cp-cr-status cur))))
+                    (puthash rb-key pr pr-by-repo-branch))))))
+          (setq resolved-prs (nreverse resolved-prs))
 
-        ;; 5. Join local worktrees/branches by (repo . branch).
-        ;; Deduplicate worktrees preferring checked-out paths over branch-only refs.
-        (let ((wt-by-rb (make-hash-table :test 'equal))
-              (wt-order nil))
-          (dolist (wt worktrees)
-            (let* ((rb (cons (forge-cp-worktree-repo wt)
-                             (forge-cp-worktree-branch wt)))
-                   (existing (gethash rb wt-by-rb)))
+          ;; 4. Attach PRs to tickets (or UNLINKED).
+          (dolist (pr resolved-prs)
+            (let ((tid (forge-cp-cr-ticket-id pr)))
               (cond
-               ((null existing)
-                (puthash rb wt wt-by-rb)
-                (push rb wt-order))
-               ((and (null (forge-cp-worktree-path existing))
-                     (forge-cp-worktree-path wt))
-                (puthash rb wt wt-by-rb)))))
-          (dolist (rb (nreverse wt-order))
-            (let* ((wt (gethash rb wt-by-rb))
-                   (matched-pr (gethash rb pr-by-repo-branch)))
-              (if matched-pr
-                  ;; Attach worktree to matching PR (even if merged/closed) — never duplicate.
-                  (setf (forge-cp-cr-worktree matched-pr) wt)
-                ;; No PR exists for (repo . branch): synthesize 'not-opened CR if issue-prefixed.
-                (let ((tid (forge-cp-extract-branch-ticket-id
-                            (forge-cp-worktree-branch wt)
-                            (forge-cp-worktree-repo wt)
-                            active-tickets)))
-                  (when tid
-                    (let ((tkt (gethash tid ticket-map)))
-                      (unless tkt
-                        (setq tkt (forge-cp--make-placeholder-ticket tid metadata-map))
-                        (puthash tid tkt ticket-map)
-                        (push tid surfaced-order)
-                        (push tkt active-tickets))
-                      (let ((synth-cr
+               ((equal tid "UNLINKED")
+                (when (forge-cp--cr-active-p pr)
+                  (push pr unlinked-crs)))
+               ((gethash tid ticket-map)
+                (let ((tkt (gethash tid ticket-map)))
+                  (setf (forge-cp-ticket-crs tkt)
+                        (append (forge-cp-ticket-crs tkt) (list pr)))))
+               ((forge-cp--cr-active-p pr)
+                (let ((tkt (surface-ticket tid)))
+                  (setf (forge-cp-ticket-crs tkt)
+                        (append (forge-cp-ticket-crs tkt) (list pr)))))
+               ((not (string= (or (gethash tid board-status-map) "") "done"))
+                (puthash tid (cons pr (gethash tid deferred-prs)) deferred-prs)))))
+
+          ;; 5. Join local worktrees/branches by (repo . branch).
+          ;; Deduplicate worktrees preferring checked-out paths over branch-only refs.
+          (let ((wt-by-rb (make-hash-table :test 'equal))
+                (wt-order nil))
+            (dolist (wt worktrees)
+              (let* ((rb (cons (forge-cp-worktree-repo wt)
+                               (forge-cp-worktree-branch wt)))
+                     (existing (gethash rb wt-by-rb)))
+                (cond
+                 ((null existing)
+                  (puthash rb wt wt-by-rb)
+                  (push rb wt-order))
+                 ((and (null (forge-cp-worktree-path existing))
+                       (forge-cp-worktree-path wt))
+                  (puthash rb wt wt-by-rb)))))
+            (dolist (rb (nreverse wt-order))
+              (let* ((wt (gethash rb wt-by-rb))
+                     (matched-pr (gethash rb pr-by-repo-branch)))
+                (if matched-pr
+                    ;; Attach worktree to matching PR (even if merged/closed) — never duplicate.
+                    (progn
+                      (setf (forge-cp-cr-worktree matched-pr) wt)
+                      (let ((tid (forge-cp-cr-ticket-id matched-pr)))
+                        (when (and (forge-cp-worktree-path wt)
+                                   tid
+                                   (not (equal tid "UNLINKED"))
+                                   (not (gethash tid ticket-map))
+                                   (not (string= (or (gethash tid board-status-map) "") "done")))
+                          (surface-ticket tid))))
+                  ;; No PR exists for (repo . branch): synthesize 'not-opened CR if issue-prefixed.
+                  (let ((tid (forge-cp-extract-branch-ticket-id
+                              (forge-cp-worktree-branch wt)
+                              (forge-cp-worktree-repo wt)
+                              active-tickets)))
+                    (when tid
+                      (let ((tkt (or (gethash tid ticket-map)
+                                     (surface-ticket tid)))
+                            (synth-cr
                              (forge-cp-cr-create
                               :forge 'github
                               :ticket-id tid
@@ -1005,32 +1028,32 @@ done/closed tickets solely for merged/closed PRs."
                               :changed-files (forge-cp-worktree-changed-files wt)
                               :updated-at (forge-cp-worktree-updated-at wt))))
                         (setf (forge-cp-ticket-crs tkt)
-                              (append (forge-cp-ticket-crs tkt) (list synth-cr))))))))))))
+                              (append (forge-cp-ticket-crs tkt) (list synth-cr)))))))))))
 
-      ;; 6. Assemble final ordered ticket list with sorted CRs.
-      (let* ((ordered-ids (append board-active-order
-                                  (nreverse surfaced-order)
-                                  board-todo-order))
-             (result (mapcar
-                      (lambda (tid)
-                        (let ((tkt (gethash tid ticket-map)))
-                          (setf (forge-cp-ticket-crs tkt)
-                                (forge-cp--sort-crs (forge-cp-ticket-crs tkt)))
-                          tkt))
-                      ordered-ids)))
-        (when unlinked-crs
-          (setq result
-                (append result
-                        (list (forge-cp-ticket-create
-                               :id "UNLINKED"
-                               :short-id "UNLINKED"
-                               :repo nil
-                               :number nil
-                               :title "Unlinked Pull Requests"
-                               :url nil
-                               :board-status "Unlinked"
-                               :crs (forge-cp--sort-crs (nreverse unlinked-crs)))))))
-        result))))
+        ;; 6. Assemble final ordered ticket list with sorted CRs.
+        (let* ((ordered-ids (append board-active-order
+                                    (nreverse surfaced-order)
+                                    board-todo-order))
+               (result (mapcar
+                        (lambda (tid)
+                          (let ((tkt (gethash tid ticket-map)))
+                            (setf (forge-cp-ticket-crs tkt)
+                                  (forge-cp--sort-crs (forge-cp-ticket-crs tkt)))
+                            tkt))
+                        ordered-ids)))
+          (when unlinked-crs
+            (setq result
+                  (append result
+                          (list (forge-cp-ticket-create
+                                 :id "UNLINKED"
+                                 :short-id "UNLINKED"
+                                 :repo nil
+                                 :number nil
+                                 :title "Unlinked Pull Requests"
+                                 :url nil
+                                 :board-status "Unlinked"
+                                 :crs (forge-cp--sort-crs (nreverse unlinked-crs)))))))
+          result)))))
 
 (provide 'forge-cp-core)
 ;;; forge-cp-core.el ends here

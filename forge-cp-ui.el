@@ -1130,7 +1130,21 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
   "Return non-nil if CR has a checked-out local worktree or active session."
   (when-let* ((wt (forge-cp-cr-worktree cr))
               (wt-path (forge-cp-worktree-path wt)))
-    (and (stringp wt-path) (not (string-empty-p wt-path)))))
+    (when (and (stringp wt-path) (not (string-empty-p wt-path)))
+      (and (or (not (memq (forge-cp-cr-status cr) '(merged closed)))
+               (forge-cp-worktree-dirty wt)
+               (> (or (forge-cp-worktree-ahead wt) 0) 0)
+               (forge-cp-ui-find-ghostel-buffer wt-path (forge-cp-cr-repo cr) 'agent)
+               (forge-cp-ui-find-ghostel-buffer wt-path (forge-cp-cr-repo cr) 'shell)
+               (forge-cp-ui-antigravity-status-for-path wt-path))
+           t))))
+
+(defun forge-cp-ui--ticket-unstarted-todo-p (ticket)
+  "Return non-nil if TICKET is a Todo/Backlog Story with no active CRs."
+  (and (forge-cp-ticket-todo-p ticket)
+       (not (cl-some (lambda (cr)
+                       (not (memq (forge-cp-cr-status cr) '(merged closed))))
+                     (forge-cp-ticket-crs ticket)))))
 
 (defun forge-cp-ui--cr-matches-filter-p (cr filter)
   "Return non-nil if CR matches KPI FILTER symbol."
@@ -2042,7 +2056,7 @@ Optional OPTS plist supports `:last-p', `:cols', `:prefix', and
 (defun forge-cp-ui--insert-ticket-section (ticket &optional cols)
   "Insert a `forge-cp-ticket-section' card for TICKET and its CRs."
   (let* ((status (or (forge-cp-ticket-board-status ticket) "Active"))
-         (is-todo (forge-cp-ticket-todo-p ticket))
+         (is-todo (forge-cp-ui--ticket-unstarted-todo-p ticket))
          (status-face (if is-todo
                           'forge-cp-ticket-status-todo
                         'forge-cp-ticket-status-active))
@@ -2130,7 +2144,7 @@ OPTS plist carries `:last-p', `:cols', and `:home-repo'."
          (unlinked-p (forge-cp-ui--ticket-unlinked-p ticket))
          (status (or (forge-cp-ticket-board-status ticket) "Active"))
          (is-todo (and (not unlinked-p)
-                       (forge-cp-ticket-todo-p ticket)))
+                       (forge-cp-ui--ticket-unstarted-todo-p ticket)))
          (status-face (if is-todo
                           'forge-cp-ticket-status-todo
                         'forge-cp-ticket-status-active))
@@ -2305,8 +2319,8 @@ Returns a sorted list of repo group plists."
                                               (forge-cp-ticket-crs a)))
                              (ab (cl-count-if #'forge-cp-ui--cr-attention-reason
                                               (forge-cp-ticket-crs b)))
-                             (ta (forge-cp-ticket-todo-p a))
-                             (tb (forge-cp-ticket-todo-p b))
+                             (ta (forge-cp-ui--ticket-unstarted-todo-p a))
+                             (tb (forge-cp-ui--ticket-unstarted-todo-p b))
                              (ca (length (forge-cp-ticket-crs a)))
                              (cb (length (forge-cp-ticket-crs b)))
                              (na (or (forge-cp-ticket-number a) most-positive-fixnum))
@@ -3391,8 +3405,11 @@ worktree directory."
                        :ahead 0
                        :behind 0)))
            (forge-cp-ui--open-or-toggle-ghostel path-or-err chosen-repo-name t)
-           (when (functionp forge-cp-ui-refresh-fn)
-             (funcall forge-cp-ui-refresh-fn t))))))))
+           (let ((transitioned (and ticket
+                                    (forge-cp-ui-maybe-auto-transition-ticket ticket))))
+             (unless transitioned
+               (when (functionp forge-cp-ui-refresh-fn)
+                 (funcall forge-cp-ui-refresh-fn t))))))))))
 
 (defun forge-cp-ui-toggle-todo ()
   "Toggle visibility of \"Todo\" board stories in `*forge-control-plane*'."
@@ -3582,17 +3599,26 @@ is unavailable.  Optional ON-DONE is invoked with `(OK-P ERROR-OR-NIL)'."
                  (finish-fail node-or-err nil nil))))))
           t))))))
 
+(defun forge-cp-ui--resolve-active-status-name (&optional status-options)
+  "Return preferred active status name from STATUS-OPTIONS, or \"In Progress\"."
+  (or (cl-some (lambda (candidate)
+                 (car (forge-cp-ui--find-status-option status-options candidate)))
+               '("In Progress" "Active" "Doing"))
+      "In Progress"))
+
 (defun forge-cp-ui-maybe-auto-transition-ticket (ticket)
-  "Auto-transition TICKET from `Todo' to `In Progress' if configured.
+  "Auto-transition TICKET from `Backlog'/`Todo'/`Ready' to active if configured.
 Returns non-nil if a transition was initiated, nil otherwise."
   (when (and forge-cp-auto-transition-on-dispatch
              ticket
              (forge-cp-ticket-repo ticket)
              (integerp (forge-cp-ticket-number ticket))
-             (string= (forge-cp--normalize-board-status
-                       (forge-cp-ticket-board-status ticket))
-                      "todo"))
-    (forge-cp-ui-transition-ticket-status ticket "In Progress" t)))
+             (member (forge-cp--normalize-board-status
+                      (forge-cp-ticket-board-status ticket))
+                     '("todo" "backlog" "ready")))
+    (let* ((options (plist-get (forge-cp-ui--project-meta) :status-options))
+           (target (forge-cp-ui--resolve-active-status-name options)))
+      (forge-cp-ui-transition-ticket-status ticket target t))))
 
 (defun forge-cp-ui-prompt-status-for-ticket (ticket)
   "Prompt for a Project v2 Status option and transition TICKET."
@@ -3610,15 +3636,17 @@ Returns non-nil if a transition was initiated, nil otherwise."
     (let* ((names (mapcar #'car options))
            (cur (or (forge-cp-ticket-board-status ticket) ""))
            (cur-norm (forge-cp--normalize-board-status cur))
+           (active-opt (cl-some (lambda (candidate)
+                                  (car (forge-cp-ui--find-status-option options candidate)))
+                                '("In Progress" "Active" "Doing")))
            (default-opt
             (cond
-             ((string= cur-norm "todo")
-              (car (forge-cp-ui--find-status-option options "In Progress")))
-             ((string= cur-norm "in progress")
+             ((member cur-norm '("todo" "backlog" "ready"))
+              active-opt)
+             ((member cur-norm '("in progress" "active" "doing"))
               (car (forge-cp-ui--find-status-option options "Done")))
              (t
-              (or (car (forge-cp-ui--find-status-option options "In Progress"))
-                  (car names)))))
+              (or active-opt (car names)))))
            (verb (if (forge-cp-ticket-project-item-id ticket) "Status" "Add to board with Status"))
            (picked (forge-cp-ui--completing-read-ordered
                     (format "%s for %s [%s]: "
