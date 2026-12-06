@@ -747,6 +747,23 @@ stats."
   "Return non-nil if CR is actively open or draft."
   (memq (forge-cp-cr-status cr) '(open draft)))
 
+(defun forge-cp-release-please-branch-p (branch)
+  "Return non-nil when BRANCH is an automated `release-please' PR branch."
+  (and (stringp branch)
+       (let ((case-fold-search t))
+         (string-match-p "\\`release-please\\(?:--\\|/\\)" branch))))
+
+(defun forge-cp-cr-automated-release-p (cr)
+  "Return non-nil when CR represents an automated release PR."
+  (and cr (forge-cp-release-please-branch-p (forge-cp-cr-branch cr))))
+
+(defun forge-cp--ticket-done-or-closed-p (tid board-status-map metadata-map)
+  "Return non-nil when TID is marked Done on board or CLOSED in metadata."
+  (or (string= (or (gethash tid board-status-map) "") "done")
+      (when-let* ((known (gethash tid metadata-map))
+                  (st (forge-cp-ticket-state known)))
+        (string= (upcase st) "CLOSED"))))
+
 (defun forge-cp--merge-cr-records (existing incoming)
   "Merge INCOMING `forge-cp-cr' into a copy of EXISTING, preserving richer fields."
   (let ((merged (copy-forge-cp-cr existing)))
@@ -932,6 +949,8 @@ solely for merged/closed PRs."
                    (explicit-id (forge-cp-cr-ticket-id pr))
                    (resolved-id
                     (cond
+                     ((forge-cp-cr-automated-release-p pr)
+                      "UNLINKED")
                      ((and explicit-id
                            (not (string-empty-p explicit-id))
                            (not (equal explicit-id "UNLINKED")))
@@ -964,11 +983,12 @@ solely for merged/closed PRs."
                 (let ((tkt (gethash tid ticket-map)))
                   (setf (forge-cp-ticket-crs tkt)
                         (append (forge-cp-ticket-crs tkt) (list pr)))))
-               ((forge-cp--cr-active-p pr)
+               ((and (forge-cp--cr-active-p pr)
+                     (not (forge-cp--ticket-done-or-closed-p tid board-status-map metadata-map)))
                 (let ((tkt (surface-ticket tid)))
                   (setf (forge-cp-ticket-crs tkt)
                         (append (forge-cp-ticket-crs tkt) (list pr)))))
-               ((not (string= (or (gethash tid board-status-map) "") "done"))
+               ((not (forge-cp--ticket-done-or-closed-p tid board-status-map metadata-map))
                 (puthash tid (cons pr (gethash tid deferred-prs)) deferred-prs)))))
 
           ;; 5. Join local worktrees/branches by (repo . branch).
@@ -998,7 +1018,8 @@ solely for merged/closed PRs."
                                    tid
                                    (not (equal tid "UNLINKED"))
                                    (not (gethash tid ticket-map))
-                                   (not (string= (or (gethash tid board-status-map) "") "done")))
+                                   (not (forge-cp--ticket-done-or-closed-p
+                                         tid board-status-map metadata-map)))
                           (surface-ticket tid))))
                   ;; No PR exists for (repo . branch): synthesize 'not-opened CR if issue-prefixed.
                   (let ((tid (forge-cp-extract-branch-ticket-id
@@ -1007,7 +1028,8 @@ solely for merged/closed PRs."
                               active-tickets)))
                     (when (and tid
                                (or (gethash tid ticket-map)
-                                   (not (string= (or (gethash tid board-status-map) "") "done"))))
+                                   (not (forge-cp--ticket-done-or-closed-p
+                                         tid board-status-map metadata-map))))
                       (let ((tkt (or (gethash tid ticket-map)
                                      (surface-ticket tid)))
                             (synth-cr
