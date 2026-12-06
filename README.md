@@ -10,7 +10,9 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 - **Right-Pane Inspector (`*forge-cp-inspect*`) & Follow-Mode (`I`)**: Inspect issue/PR descriptions, toggle Markdown task checklists (`RET` / `x`), review unresolved PR threads with diff hunks, jump to `file:line`, and post comments/reviews (`c`/`r`/`R`).
 - **In-Place Project v2 Triage**: Transition Story status (`s`), add off-board issues to Project v2 (`P`), edit issue body (`e`) or labels (`L`), and close/reopen issues (`X`).
 - **Worktree & Terminal Workflow**: Create managed git worktrees (`w`), jump into Magit (`m`), diff against merge-base (`d`), view GitHub Actions logs (`l`), or toggle per-worktree `ghostel` shells (`t`) and coding agents (`a`).
-- **Cross-Repo Issue Picker & Antigravity Desktop Dispatch**: Pick or create GitHub issues across discovered repos (`c`) and dispatch stories to Antigravity Desktop (`A`) with automatic `Todo` → `In Progress` transitions.
+- **Cross-Repo Issue Picker (`vertico` / `marginalia` / `embark`) & Antigravity Dispatch**: Pick or create GitHub issues across discovered repos (`c`) with rich Marginalia annotations (repo, board status, labels, `[wt]` badge) and an Embark action map (`Inspect`, `Refine`, `Dispatch`, `Move Status`, `Browse`, `Copy #N`).
+- **Batch / Parallel Fleet Kickoff (`*` / `u` / `U` + `A`)**: Magit/Dired-style marking on `Todo` Story rows to fan out parallel **Refine/Spec** passes or parallel isolated worktrees with `/goal` or `/boost`.
+- **Doom Emacs Ergonomics**: Event-driven global modeline attention radar (`forge-cp-modeline-mode` / `doom-modeline` segment), optional Doom dashboard button & status widget (`forge-cp-dashboard-setup`), per-Story `persp-mode` workspace jump (`W`), and Evil navigation (`K`, `gd`, `gj`/`gk`, `]`/`[`).
 - **Dedicated Doom Workspace**: Automatically opens and stays isolated in a dedicated `forge-cp` workspace (`persp-mode`).
 
 ---
@@ -28,6 +30,7 @@ flowchart LR
   Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect*, *forge-cp-compose*)"]
   Agy["forge-cp-agy.el<br/>(issue picker & Antigravity dispatch)"]
   Capture["forge-cp-capture.el<br/>(global contextual capture & hl-todo)"]
+  Doom["forge-cp-doom.el<br/>(modeline, dashboard, Marginalia/Embark, workspaces)"]
   Entry["forge-cp.el<br/>(3-trigger sync & cache)"]
 
   Core --> Git
@@ -37,8 +40,10 @@ flowchart LR
   UI --> Inspect
   Inspect --> Agy
   Inspect --> Capture
+  UI --> Doom
   Agy --> Entry
   Capture --> Entry
+  Doom --> Entry
 ```
 
 ### Three-Trigger Sync & Board Assembly
@@ -132,7 +137,11 @@ Then configure in `$DOOMDIR/config.el`:
   :config
   (set-popup-rule! "^\\*forge-control-plane\\*$" :ignore t)
   (setq forge-cp-repo-directories '("~/git")
-        forge-cp-worktree-root "~/git/worktrees"))
+        forge-cp-worktree-root "~/git/worktrees")
+  ;; Optional Doom niceties:
+  ;; (forge-cp-modeline-mode 1)       ; Global modeline attention radar (zero polling)
+  ;; (forge-cp-dashboard-setup)       ; Add button + live attention/Todo count to Doom splash
+)
 ```
 
 On WSL with Windows Antigravity Desktop, also set your Windows-side paths in `:config`:
@@ -177,10 +186,15 @@ Canonical copies of the Antigravity Desktop lifecycle hook and sidecar bridge li
 |---|---|
 | `TAB` / `S-TAB` | Fold/unfold section (lazily loads CR files & commits) / cycle global |
 | `RET` | Context action: toggle KPI/Repo pill, diff file, show commit, open Magit/URL |
-| `i` / `I` | Open `*forge-cp-inspect*` in right split / toggle follow-cursor mode |
+| `i` / `K` / `I` | Open `*forge-cp-inspect*` in right split / toggle follow-cursor mode |
+| `gd` | Context jump: visit changed file or open worktree/repo directory |
+| `gj` / `gk` | Jump to next / previous Story heading |
+| `]` / `[` | Cycle forward / backward through attention items in buffer order |
+| `*` / `u` / `U` | Mark / unmark / clear-all `Todo` Story rows for batch fleet dispatch |
+| `W` | Open/switch to dedicated Doom workspace (`<repo>#<N>`) at CR's worktree |
 | `n` | Capture new GitHub issue to Project v2 (`Backlog`/`Todo`) without dispatching |
-| `c` | Pick or create repo issue and dispatch to Antigravity |
-| `A` | Dispatch Story/Issue at point to Antigravity (`C-u A` forces picker) |
+| `c` | Pick or create repo issue (with Marginalia & Embark actions) → Antigravity |
+| `A` | Dispatch Story/Issue at point, or batch-dispatch marked `Todo` fleet (`C-u A` picker) |
 | `s` / `P` | Set Story Project v2 status / add off-board issue to Project v2 |
 | `e` / `L` / `X` | Edit Story body / edit Story labels / close or reopen Story |
 | `w` / `m` / `d` / `v` | New worktree / Magit status / diff vs merge-base / visit changed file |
