@@ -2,7 +2,7 @@
 
 ;; Author: Roman Auriti
 ;; x-release-please-start-version
-;; Version: 0.1.0
+;; Version: 0.1.1
 ;; x-release-please-end
 ;; URL: https://github.com/roaur/forge-cp
 ;; Package-Requires: ((emacs "30.1") (magit-section "4.0") (transient "0.7"))
