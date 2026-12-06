@@ -9,6 +9,7 @@ SRCS := forge-cp-core.el \
         forge-cp-inspect.el \
         forge-cp-ui.el \
         forge-cp-agy.el \
+        forge-cp-capture.el \
         forge-cp.el
 
 .PHONY: test compile clean
