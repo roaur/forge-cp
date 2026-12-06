@@ -8,6 +8,8 @@ TEST_FILE ?= test/forge-cp-test.el
 SRCS := forge-cp-core.el \
         forge-cp-git.el \
         forge-cp-github.el \
+        forge-cp-pane.el \
+        forge-cp-compose.el \
         forge-cp-ui.el \
         forge-cp-inspect.el \
         forge-cp-agy.el \

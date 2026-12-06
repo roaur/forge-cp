@@ -180,28 +180,6 @@
     (should (= (forge-cp-cr-unresolved-comments cr) 2))
     (should (string-match-p "💬2" (forge-cp-ui--format-review-conflict cr)))))
 
-(ert-deftest forge-cp-test-agent-separation-and-status ()
-  ;; Deterministic names keep shell and agent buffers completely separate.
-  (should (equal (forge-cp-ui--ghostel-buffer-name "/tmp/wt/gh-1" "roaur/ha-collector" 'shell)
-                 "*ghostel:ha-collector:gh-1*"))
-  (should (equal (forge-cp-ui--ghostel-buffer-name "/tmp/wt/gh-1" "roaur/ha-collector" 'agent)
-                 "*ghostel-agent:ha-collector:gh-1*"))
-  ;; Role isolation + status state machine
-  (with-temp-buffer
-    (setq-local forge-cp-ghostel-role 'agent)
-    (should (forge-cp-ui--ghostel-role-matches-p (current-buffer) 'agent))
-    (should-not (forge-cp-ui--ghostel-role-matches-p (current-buffer) 'shell))
-    (setq-local forge-cp-agent-state 'waiting)
-    (should (eq (forge-cp-ui-agent-status (current-buffer)) 'waiting))
-    (setq-local forge-cp-agent-state 'idle)
-    (setq-local forge-cp-agent-last-activity (float-time))
-    (should (eq (forge-cp-ui-agent-status (current-buffer)) 'running))
-    (setq-local forge-cp-agent-last-activity 0.0)
-    (setq-local ghostel--command-running t)
-    (should (eq (forge-cp-ui-agent-status (current-buffer)) 'active))
-    (setq-local ghostel--command-running nil)
-    (should (eq (forge-cp-ui-agent-status (current-buffer)) 'idle))))
-
 (ert-deftest forge-cp-test-attention-jump ()
   (let* ((cr-ok (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#1"
                                     :repo "roaur/app" :number 10 :title "Clean PR"

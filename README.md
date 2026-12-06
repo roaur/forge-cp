@@ -26,8 +26,10 @@ flowchart LR
   Core["forge-cp-core.el<br/>(structs, joiner, helpers)"]
   Git["forge-cp-git.el<br/>(async git & worktree ops)"]
   GH["forge-cp-github.el<br/>(GraphQL & gh CLI adapter)"]
-  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, ghostel)"]
-  Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect*, *forge-cp-compose*)"]
+  Pane["forge-cp-pane.el<br/>(right split & ghostel integration)"]
+  Compose["forge-cp-compose.el<br/>(*forge-cp-compose* Markdown mode)"]
+  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, triage)"]
+  Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect* Story/PR views)"]
   Agy["forge-cp-agy.el<br/>(issue picker & Antigravity dispatch)"]
   Capture["forge-cp-capture.el<br/>(global contextual capture & hl-todo)"]
   Doom["forge-cp-doom.el<br/>(modeline, dashboard, Marginalia/Embark, workspaces)"]
@@ -35,11 +37,18 @@ flowchart LR
 
   Core --> Git
   Core --> GH
+  Core --> Pane
+  Git --> Pane
+  Core --> Compose
+  Pane --> Compose
   Git --> UI
   GH --> UI
+  Pane --> UI
+  Compose --> Inspect
   UI --> Inspect
   Inspect --> Agy
-  Inspect --> Capture
+  Compose --> Capture
+  UI --> Capture
   UI --> Doom
   Agy --> Entry
   Capture --> Entry

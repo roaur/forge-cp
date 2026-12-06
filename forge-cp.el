@@ -19,6 +19,8 @@
 (require 'forge-cp-core)
 (require 'forge-cp-git)
 (require 'forge-cp-github)
+(require 'forge-cp-pane)
+(require 'forge-cp-compose)
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
 (require 'forge-cp-agy)
@@ -451,6 +453,8 @@ Never starts overlapping refresh cycles."
         (modules '("forge-cp-core"
                    "forge-cp-git"
                    "forge-cp-github"
+                   "forge-cp-pane"
+                   "forge-cp-compose"
                    "forge-cp-ui"
                    "forge-cp-inspect"
                    "forge-cp-agy"
