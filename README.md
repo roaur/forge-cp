@@ -12,7 +12,7 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 - **Worktree & Terminal Workflow**: Create managed git worktrees (`w`), jump into Magit (`m`), diff against merge-base (`d`), view GitHub Actions logs (`l`), or toggle per-worktree `ghostel` shells (`t`) and coding agents (`a`).
 - **Cross-Repo Issue Picker (`vertico` / `marginalia` / `embark`) & Antigravity Dispatch**: Pick or create GitHub issues across discovered repos (`c`) with rich Marginalia annotations (repo, board status, labels, `[wt]` badge) and an Embark action map (`Inspect`, `Refine`, `Dispatch`, `Move Status`, `Browse`, `Copy #N`).
 - **Batch / Parallel Fleet Kickoff (`*` / `u` / `U` + `A`)**: Magit/Dired-style marking on `Todo` Story rows to fan out parallel **Refine/Spec** passes or parallel isolated worktrees with `/goal` or `/boost`.
-- **Doom Emacs Ergonomics**: Event-driven global modeline attention radar (`forge-cp-modeline-mode` / `doom-modeline` segment), optional Doom dashboard button & status widget (`forge-cp-dashboard-setup`), per-Story `persp-mode` workspace jump (`W`), and Evil navigation (`K`, `gd`, `gj`/`gk`, `]`/`[`).
+- **Doom Emacs Ergonomics**: Event-driven global modeline attention radar (`forge-cp-modeline-mode` / `doom-modeline` segment), optional Doom dashboard button & status widget (`forge-cp-dashboard-setup`), per-Story `persp-mode` workspace jump (`W`), and Evil navigation (`K`, `gd`, `gj`/`gk`, `]!`/`[!`).
 - **Dedicated Doom Workspace**: Automatically opens and stays isolated in a dedicated `forge-cp` workspace (`persp-mode`).
 
 ---
@@ -189,7 +189,7 @@ Canonical copies of the Antigravity Desktop lifecycle hook and sidecar bridge li
 | `i` / `K` / `I` | Open `*forge-cp-inspect*` in right split / toggle follow-cursor mode |
 | `gd` | Context jump: visit changed file or open worktree/repo directory |
 | `gj` / `gk` | Jump to next / previous Story heading |
-| `]` / `[` | Cycle forward / backward through attention items in buffer order |
+| `]!` / `[!` | Cycle forward / backward through attention items (preserves `[`/`]` prefixes) |
 | `*` / `u` / `U` | Mark / unmark / clear-all `Todo` Story rows for batch fleet dispatch |
 | `W` | Open/switch to dedicated Doom workspace (`<repo>#<N>`) at CR's worktree |
 | `n` | Capture new GitHub issue to Project v2 (`Backlog`/`Todo`) without dispatching |

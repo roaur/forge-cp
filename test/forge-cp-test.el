@@ -3225,7 +3225,7 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
             (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#2"))
             (forge-cp-ui-prev-story)
             (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#1"))
-            ;; ] / [ cycle forward/backward through attention CRs with wrap-around
+            ;; ]! / [! cycle forward/backward through attention CRs with wrap-around
             (goto-char (point-min))
             (forge-cp-ui-next-attention-item)
             (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/one"))
@@ -3247,10 +3247,12 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
               (forge-cp-ui-goto-definition)
               (should (equal (directory-file-name dired-target)
                              (directory-file-name (expand-file-name wt-dir)))))
-            ;; Keymap bindings for K, ], [, *, u, U, W
+            ;; Keymap bindings for K, ]!, [!, *, u, U, W (preserving ]/[ prefix maps)
             (should (eq (lookup-key forge-control-plane-mode-map (kbd "K")) #'forge-cp-ui-inspect))
-            (should (eq (lookup-key forge-control-plane-mode-map (kbd "]")) #'forge-cp-ui-next-attention-item))
-            (should (eq (lookup-key forge-control-plane-mode-map (kbd "[")) #'forge-cp-ui-prev-attention-item))
+            (should (keymapp (lookup-key forge-control-plane-mode-map (kbd "]"))))
+            (should (keymapp (lookup-key forge-control-plane-mode-map (kbd "["))))
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "]!")) #'forge-cp-ui-next-attention-item))
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "[!")) #'forge-cp-ui-prev-attention-item))
             (should (eq (lookup-key forge-control-plane-mode-map (kbd "W")) #'forge-cp-ui-open-worktree-workspace))))
       (when (get-buffer "*forge-cp-test-dired*")
         (kill-buffer "*forge-cp-test-dired*"))
