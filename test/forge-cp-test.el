@@ -10,6 +10,8 @@
 (require 'forge-cp-core-test)
 (require 'forge-cp-git-test)
 (require 'forge-cp-github-test)
+(require 'forge-cp-pane-test)
+(require 'forge-cp-compose-test)
 (require 'forge-cp-ui-test)
 (require 'forge-cp-inspect-test)
 (require 'forge-cp-agy-test)

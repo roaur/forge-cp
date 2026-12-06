@@ -11,6 +11,7 @@
 (require 'forge-cp-core)
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
+(require 'forge-cp)
 
 (ert-deftest forge-cp-test-inspector-story-and-pr-rendering ()
   (let* ((forge-cp-inspect--cache (make-hash-table :test 'equal))
@@ -164,6 +165,125 @@
       (search-forward "Next step")
       (forge-cp-inspect-toggle-checkbox)
       (should (string-match-p "☑ 2/2 tasks" (buffer-string))))))
+
+(ert-deftest forge-cp-test-todo-kpi-slice-and-inspector-follow ()
+  "Todo/Backlog KPI slice filters 0-CR backlog issues and works with follow-mode."
+  (let* ((t-active (forge-cp-ticket-create
+                    :id "roaur/app#1" :short-id "app#1"
+                    :repo "roaur/app" :number 1
+                    :title "Active story" :board-status "In Progress"
+                    :crs (list (forge-cp-cr-create
+                                :forge 'github :ticket-id "roaur/app#1"
+                                :repo "roaur/app" :number 10 :title "PR 10"
+                                :status 'open :branch "gh-1/work" :ci-status 'pass))))
+         (t-todo (forge-cp-ticket-create
+                  :id "roaur/app#2" :short-id "app#2"
+                  :repo "roaur/app" :number 2
+                  :title "Todo backlog story" :board-status "Todo"
+                  :body "Review me in inspector."
+                  :crs nil))
+         (t-backlog (forge-cp-ticket-create
+                     :id "roaur/other#3" :short-id "other#3"
+                     :repo "roaur/other" :number 3
+                     :title "Other repo backlog" :board-status "Backlog"
+                     :body "Second backlog item."
+                     :crs nil))
+         (t-done (forge-cp-ticket-create
+                  :id "roaur/app#4" :short-id "app#4"
+                  :repo "roaur/app" :number 4
+                  :title "Done item" :board-status "Done"
+                  :crs nil))
+         (all (list t-active t-todo t-backlog t-done)))
+    ;; 1. Pure predicate & KPI computation
+    (should-not (forge-cp-ticket-todo-p t-active))
+    (should (forge-cp-ticket-todo-p t-todo))
+    (should (forge-cp-ticket-todo-p t-backlog))
+    (should-not (forge-cp-ticket-todo-p t-done))
+    (let ((kpis (forge-cp-ui--compute-kpis all)))
+      (should (= (plist-get kpis :todo) 2)))
+    ;; 2. Pure filtering for 'todo (keeps 0-CR stories & composes with repo-filter)
+    (let ((only-todo (forge-cp-ui-filter-tickets all 'todo))
+          (app-todo (forge-cp-ui-filter-tickets all 'todo "roaur/app")))
+      (should (equal (mapcar #'forge-cp-ticket-id only-todo)
+                     '("roaur/app#2" "roaur/other#3")))
+      (should (equal (mapcar #'forge-cp-ticket-id app-todo)
+                     '("roaur/app#2"))))
+    ;; 3. Live `*forge-control-plane*' rebuilds from cache when toggling 'todo even with Todo: OFF
+    (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))
+           (insp-buf (get-buffer-create forge-cp-inspect-buffer-name))
+           (orig-cache forge-cp--cache)
+           (orig-follow forge-cp-inspect-follow-mode-enabled)
+           (forge-cp-inspect-fetch-issue-fn
+            (lambda (_repo _num cb)
+              (funcall cb (list :ok t :title "Todo backlog story"
+                                :body "Review me in inspector."
+                                :state "OPEN" :comments nil)))))
+      (unwind-protect
+          (save-window-excursion
+            (setq forge-cp--cache
+                  (list :board-tickets (list t-active t-todo t-backlog)
+                        :prs nil
+                        :issue-metadata nil
+                        :backfill-metadata nil
+                        :worktrees nil
+                        :project-title "Roadmap"
+                        :last-sync "10:00:00"))
+            (delete-other-windows)
+            (switch-to-buffer cp-buf)
+            (forge-control-plane-mode)
+            (setq forge-cp-ui--include-todo nil
+                  forge-cp-ui--active-filter nil)
+            (forge-cp--build-and-render nil)
+            ;; Even with Todo: OFF, header KPI pill shows cached todo count (2)
+            (should (string-match-p "\\[☐ 2 todo\\]" (buffer-string)))
+            ;; And Todo #2 is hidden until toggled
+            (should-not (string-match-p "Todo backlog story" (buffer-string)))
+            ;; Click/toggle 'todo KPI slice -> pulls Todo & Backlog stories into view
+            (forge-cp-ui-toggle-kpi-slice 'todo)
+            (should (eq forge-cp-ui--active-filter 'todo))
+            (should (string-match-p "Filter: Todo" (buffer-string)))
+            (should (string-match-p "Todo backlog story" (buffer-string)))
+            (should (string-match-p "Other repo backlog" (buffer-string)))
+            (should-not (string-match-p "Active story" (buffer-string)))
+            ;; Works smoothly with Inspector follow-mode (`I')
+            (let ((todo-sec nil))
+              (magit-map-sections
+               (lambda (s)
+                 (when (and (object-of-class-p s 'forge-cp-ticket-section)
+                            (equal (forge-cp-ticket-id (oref s value)) "roaur/app#2"))
+                   (setq todo-sec s)))
+               magit-root-section)
+              (should todo-sec)
+              (goto-char (oref todo-sec start))
+              ;; Open inspector in right pane on another ticket, then enable follow-mode
+              (forge-cp-inspect--show-target 'ticket t-backlog nil t)
+              (select-window (get-buffer-window cp-buf))
+              (setq forge-cp-inspect-follow-mode-enabled t
+                    forge-cp-inspect--last-follow-ident nil)
+              (forge-cp-inspect--maybe-follow-cursor)
+              ;; Fire debounced follow timer immediately
+              (when (timerp forge-cp-inspect--follow-timer)
+                (let ((fn (timer--function forge-cp-inspect--follow-timer)))
+                  (cancel-timer forge-cp-inspect--follow-timer)
+                  (funcall fn)))
+              (with-current-buffer insp-buf
+                (should (eq forge-cp-inspect--target-kind 'ticket))
+                (should (equal (forge-cp-ticket-id forge-cp-inspect--target)
+                               "roaur/app#2"))
+                (should (string-match-p "Review me in inspector\\." (buffer-string)))))
+            ;; Toggling 'todo off restores active board (with Todo #2 hidden again)
+            (forge-cp-ui-toggle-kpi-slice 'todo)
+            (should (null forge-cp-ui--active-filter))
+            (should (string-match-p "Active story" (buffer-string)))
+            (should-not (string-match-p "Todo backlog story" (buffer-string)))
+            (should-not (string-match-p "Other repo backlog" (buffer-string))))
+        (setq forge-cp--cache orig-cache
+              forge-cp-inspect-follow-mode-enabled orig-follow)
+        (when (timerp forge-cp-inspect--follow-timer)
+          (cancel-timer forge-cp-inspect--follow-timer)
+          (setq forge-cp-inspect--follow-timer nil))
+        (when (buffer-live-p insp-buf) (kill-buffer insp-buf))
+        (when (buffer-live-p cp-buf) (kill-buffer cp-buf))))))
 
 (provide 'forge-cp-inspect-test)
 ;;; forge-cp-inspect-test.el ends here
