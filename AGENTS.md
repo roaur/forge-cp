@@ -17,8 +17,23 @@ Modules are listed in strict topological dependency order (flat in repo root):
 | `forge-cp-capture.el` | Contextual Capture | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-ui`, `forge-cp-inspect` | `cl-lib`, `eieio`, `magit-section`, `subr-x` | Global contextual issue capture (`SPC g n` / `n`), `hl-todo` detection & `TODO(#N):` rewrite, Magit hunk/log/region extractors, cold-start Project v2 auto-add |
 | `forge-cp-doom.el` | Doom Ergonomics | `forge-cp-core`, `forge-cp-ui` | `cl-lib`, `subr-x` | Feature-guarded modeline attention radar, Doom dashboard widget, Marginalia annotator & Embark issue action map, per-Story `persp-mode` workspace jump (`W`) |
 | `forge-cp.el` | Entry & Orchestrator | All 8 `forge-cp-*` modules | `cl-lib`, `subr-x` | Raw sync cache (`forge-cp--cache`), concurrent git+GitHub refresh & backfill, 3-trigger sync (focus, 60s timer, manual), `forge-control-plane`, `forge-cp-reload`, UI/Doom callback wiring |
-| `test/forge-cp-test.el` | ERT Suite | `forge-cp-{core,git,github,ui,inspect,capture}`, `forge-cp` | `ert`, `cl-lib` | Unit and UI tests across parsing, pure joiner, `magit-section` rendering/folding, KPI filters, Inspector/Compose, dispatch, Project v2 triage, capture, and Doom ergonomics |
+| `test/forge-cp-test.el` | ERT Manifest | `forge-cp-{core,git,github,ui,inspect,agy,capture,doom}-test` | — | Thin suite loader requiring all 8 per-module ERT test files |
 | `contrib/antigravity/` | Desktop Companion | — | Python stdlib | `bridge.py` (`agy-queue/*.req.json` → Antigravity Connect LS), `forge-cp-agy-hook.py` (`PreInvocation`/`Stop` → `agy/*.json`), `hooks.json.example`, `sidecar.json.example` |
+
+### Per-Module ERT Test Map
+
+Each production module has a standalone ERT suite under `test/` (runnable individually or via `test/forge-cp-test.el`):
+
+| Production Module | Test Suite | Scope Covered |
+|---|---|---|
+| `forge-cp-core.el` (+ sync cache) | `test/forge-cp-core-test.el` | Remote URL parsing, ticket ID extraction, branch formatting, pure joiner, checklists, timestamps, `forge-cp--update-cache-from-sync` (`forge-cp-test-cache-preserves-github-state-on-error`) |
+| `forge-cp-git.el` | `test/forge-cp-git-test.el` | Git worktree, status, diffstat, and commit porcelain parsers |
+| `forge-cp-github.el` | `test/forge-cp-github-test.el` | GraphQL normalization, partial scope errors, backfill cache, Tier-2 PR parsers, open issues, issue creation, Project v2 payloads |
+| `forge-cp-ui.el` (+ workspace lifecycle) | `test/forge-cp-ui-test.el` | `magit-section` rendering, fold/cursor preservation, KPI pills & composable filters, Evil navigation, Project v2 triage, Antigravity hooks, dedicated workspace open/quit |
+| `forge-cp-inspect.el` | `test/forge-cp-inspect-test.el` | Right-pane Story/PR Inspector rendering, follow-cursor mode, Markdown compose, checklist toggling, issue triage |
+| `forge-cp-agy.el` | `test/forge-cp-agy-test.el` | Antigravity path/project resolution, prompt builder, spool dispatch, worktree scoping, auto-transition, batch fleet |
+| `forge-cp-capture.el` | `test/forge-cp-capture-test.el` | Contextual capture (code, region, Magit hunk, compilation), `hl-todo` annotation, cold-start auto-add, Todo KPI slice |
+| `forge-cp-doom.el` | `test/forge-cp-doom-test.el` | Modeline attention radar, Doom dashboard widget, Marginalia/Embark issue picker, Story workspace jump (`W`) |
 
 ## 2. "Where to Make Changes" Routing Table
 
@@ -107,10 +122,11 @@ Update all 5 locations in strict topological dependency order:
 On WSL with Doom Emacs, `Makefile` auto-detects `DOOM_STRAIGHT_BUILD` (`~/.config/emacs/.local/straight/build-*`) and adds `compat`, `cond-let`, `llama`, `magit-section`, and `transient` from `DEPS_DIRS` into `LOAD_FLAGS` (`-L . -L ...`). Override `EMACS`, `DOOM_STRAIGHT_BUILD`, or `DEPS_DIRS` if packages live elsewhere (e.g., `.ci-elpa` in GitHub Actions).
 
 ```bash
-make compile                              # Byte-compile all modules in topological order
-make test                                 # Run full ERT test suite (ERT_SELECTOR=t)
-make test ERT_SELECTOR="parse-github"     # Run only ERT tests matching regex
-make clean                                # Remove *.elc and test/*.elc artifacts
+make compile                                   # Byte-compile all modules in topological order
+make test                                      # Run full ERT test suite (TEST_FILE=test/forge-cp-test.el)
+make test TEST_FILE=test/forge-cp-ui-test.el   # Run a single per-module ERT suite standalone
+make test ERT_SELECTOR="parse-github"          # Run only ERT tests matching regex
+make clean                                     # Remove *.elc and test/*.elc artifacts
 ```
 
 Live-reload inside a running Emacs session after editing a feature worktree:

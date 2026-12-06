@@ -3,6 +3,7 @@ DOOM_STRAIGHT_BUILD ?= $(firstword $(wildcard $(HOME)/.config/emacs/.local/strai
 DEPS_DIRS ?= $(foreach pkg,compat cond-let llama magit-section transient,$(wildcard $(DOOM_STRAIGHT_BUILD)/$(pkg)))
 LOAD_FLAGS := -L . $(foreach d,$(DEPS_DIRS),-L $(d))
 ERT_SELECTOR ?= t
+TEST_FILE ?= test/forge-cp-test.el
 
 SRCS := forge-cp-core.el \
         forge-cp-git.el \
@@ -18,7 +19,7 @@ SRCS := forge-cp-core.el \
 
 test:
 	ERT_SELECTOR='$(ERT_SELECTOR)' $(EMACS) -Q --batch $(LOAD_FLAGS) -L test \
-		-l test/forge-cp-test.el \
+		-l $(TEST_FILE) \
 		--eval '(let ((sel (getenv "ERT_SELECTOR"))) (ert-run-tests-batch-and-exit (if (or (null sel) (equal sel "") (equal sel "t")) t sel)))'
 
 compile:
