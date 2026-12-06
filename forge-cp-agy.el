@@ -53,6 +53,9 @@
 (defvar forge-cp-agy-create-issue-fn nil
   "Optional override `(fn repo title body callback)' for testing issue creation.")
 
+(defvar forge-cp-agy-auto-add-issue-fn nil
+  "Optional override `(fn ticket)' for testing auto-add of created issues.")
+
 (defvar forge-cp-agy-create-worktree-fn nil
   "Optional override `(fn base-repo branch existing-remote-p callback)' for tests.")
 
@@ -862,13 +865,17 @@ On creation, opens `forge-cp-agy-dispatch-menu' for the new issue."
      (lambda (body)
        (message "forge-cp: creating GitHub issue in %s..." chosen-repo)
        (let ((create-fn (or forge-cp-agy-create-issue-fn
-                            #'forge-cp-github-create-issue-async)))
+                            #'forge-cp-github-create-issue-async))
+             (auto-add-fn (or forge-cp-agy-auto-add-issue-fn
+                              #'forge-cp-ui-auto-add-ticket-to-project)))
          (funcall
           create-fn chosen-repo title body
           (lambda (ok ticket-or-err)
             (if (not ok)
                 (message "forge-cp: failed to create issue: %s" ticket-or-err)
               (message "forge-cp: created %s" (forge-cp-ticket-id ticket-or-err))
+              (when (functionp auto-add-fn)
+                (funcall auto-add-fn ticket-or-err))
               (forge-cp-agy--open-dispatch-menu ticket-or-err nil)))))))))
 
 (defun forge-cp-agy--completing-read-ordered (prompt candidates)
