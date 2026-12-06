@@ -17,6 +17,15 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 
 ---
 
+## Documentation
+
+- [Ticket Workflow](docs/ticket-workflow.md) — ticket lifecycle from capture to landing, Definition of Ready / Done, and the brief rules every dispatched agent inherits.
+- [Agent Targets](docs/agent-targets.md) — the backend contract for registering dispatch targets (`forge-cp-agent-target`), mode intents, status/badge/ack rules, and an "adding a target" checklist.
+- [ADR 0001: Multi-target agent dispatch](docs/decisions/0001-agent-target-abstraction.md) — accepted decisions and the M0–M6 milestones for Antigravity + OpenCode dispatch.
+- [AGENTS.md](AGENTS.md) — contributor/agent codebase index: module map, routing table, callback wiring, invariants, and build/test commands.
+
+---
+
 ## Architecture & Operational Diagrams
 
 ### Module Dependency Graph

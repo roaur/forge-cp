@@ -2,6 +2,8 @@
 
 Contributor and agent orientation guide for `forge-cp` (Doom Emacs Git Control Plane, Emacs 30.1+). Use `;;;; Section Heading` anchors to navigate files cleanly without reading entire multi-thousand-line modules.
 
+Workflow references live in `docs/`: the ticket lifecycle contract ([docs/ticket-workflow.md](docs/ticket-workflow.md)), the agent dispatch backend contract ([docs/agent-targets.md](docs/agent-targets.md)), and accepted architecture decisions ([docs/decisions/0001-agent-target-abstraction.md](docs/decisions/0001-agent-target-abstraction.md)).
+
 ## 1. Repository Architecture & Module Map
 
 Modules are listed in strict topological dependency order (flat in repo root):
