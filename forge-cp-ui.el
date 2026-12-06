@@ -1731,7 +1731,7 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
               (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
               "\n"))
     (insert (propertize
-             " Keys: [TAB] fold  [i/K] inspect  [gd] jump  [gj/gk] story  []/[] attn  [W] ws  [*] mark  [A] agy/batch  [s] status  [t] term  [a] agent  [?] help\n"
+             " Keys: [TAB] fold  [i/K] inspect  [gd] jump  [gj/gk] story  [!/]!/[!] attn  [W] ws  [*] mark  [A] agy/batch  [s] status  [t] term  [a] agent  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -3111,7 +3111,7 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
                    reason))))))
 
 (defun forge-cp-ui-next-attention-item ()
-  "Jump forward in buffer order to the next CR needing attention (`]')."
+  "Jump forward in buffer order to the next CR needing attention (`]!')."
   (interactive)
   (let* ((items (forge-cp-ui--collect-attention-sections))
          (line-end (line-end-position))
@@ -3127,7 +3127,7 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
                (cdr next)))))
 
 (defun forge-cp-ui-prev-attention-item ()
-  "Jump backward in buffer order to the previous CR needing attention (`[')."
+  "Jump backward in buffer order to the previous CR needing attention (`[!')."
   (interactive)
   (let* ((items (forge-cp-ui--collect-attention-sections))
          (line-beg (line-beginning-position))
@@ -3862,8 +3862,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("I" "Toggle Inspector follow-cursor mode"    forge-cp-ui-toggle-inspect-follow)
     ("l" "View GitHub Actions log (right pane)"   forge-cp-ui-view-ci-logs)
     ("!" "Jump to next item needing attention"    forge-cp-ui-next-attention)
-    ("]" "Next attention item (buffer order)"     forge-cp-ui-next-attention-item)
-    ("[" "Prev attention item (buffer order)"     forge-cp-ui-prev-attention-item)
+    ("]!" "Next attention item (buffer order)"    forge-cp-ui-next-attention-item)
+    ("[!" "Prev attention item (buffer order)"    forge-cp-ui-prev-attention-item)
     ("RET" "Open diff / commit / Magit / URL"     forge-cp-ui-ret)
     ("o" "Open item / board in browser"           forge-cp-ui-browse)]
    ["View & Sync"
@@ -3909,8 +3909,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "n")         #'forge-cp-ui-capture-issue)
     (define-key map (kbd "l")         #'forge-cp-ui-view-ci-logs)
     (define-key map (kbd "!")         #'forge-cp-ui-next-attention)
-    (define-key map (kbd "]")         #'forge-cp-ui-next-attention-item)
-    (define-key map (kbd "[")         #'forge-cp-ui-prev-attention-item)
+    (define-key map (kbd "]!")        #'forge-cp-ui-next-attention-item)
+    (define-key map (kbd "[!")        #'forge-cp-ui-prev-attention-item)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
     (define-key map (kbd "R")         #'forge-cp-ui-filter-repo)
     (define-key map (kbd "S")         #'forge-cp-ui-toggle-grouping)
@@ -3965,8 +3965,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "n")         #'forge-cp-ui-capture-issue
       (kbd "l")         #'forge-cp-ui-view-ci-logs
       (kbd "!")         #'forge-cp-ui-next-attention
-      (kbd "]")         #'forge-cp-ui-next-attention-item
-      (kbd "[")         #'forge-cp-ui-prev-attention-item
+      (kbd "]!")        #'forge-cp-ui-next-attention-item
+      (kbd "[!")        #'forge-cp-ui-prev-attention-item
       (kbd "/")         #'forge-cp-ui-filter
       (kbd "R")         #'forge-cp-ui-filter-repo
       (kbd "S")         #'forge-cp-ui-toggle-grouping
