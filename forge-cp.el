@@ -21,6 +21,7 @@
 (require 'forge-cp-inspect)
 (require 'forge-cp-agy)
 (require 'forge-cp-capture)
+(require 'forge-cp-doom)
 
 ;;;; External Declarations
 
@@ -404,13 +405,41 @@ Never starts overlapping refresh cycles."
 
 ;;;; Entry Point
 
+(defun forge-cp--cached-tickets ()
+  "Build `forge-cp-ticket' list directly from `forge-cp--cache' without rendering."
+  (let* ((extra-meta (forge-cp--merge-metadata-tickets
+                      (plist-get forge-cp--cache :backfill-metadata)
+                      (plist-get forge-cp--cache :issue-metadata)
+                      nil))
+         (board-tickets (plist-get forge-cp--cache :board-tickets)))
+    (when (or board-tickets
+              (plist-get forge-cp--cache :prs)
+              (plist-get forge-cp--cache :worktrees))
+      (forge-cp-build-tickets
+       board-tickets
+       (plist-get forge-cp--cache :prs)
+       (plist-get forge-cp--cache :worktrees)
+       nil
+       extra-meta))))
+
+(defun forge-cp--cached-board-tickets ()
+  "Return cached Project v2 board tickets."
+  (plist-get forge-cp--cache :board-tickets))
+
+(defun forge-cp--cached-worktrees ()
+  "Return cached local `forge-cp-worktree' structs."
+  (plist-get forge-cp--cache :worktrees))
+
 (setq forge-cp-ui-refresh-fn #'forge-cp-refresh
       forge-cp-ui-rebuild-fn #'forge-cp--rebuild-from-cache
       forge-cp-ui-add-worktree-fn #'forge-cp--optimistically-add-worktree
       forge-cp-ui-project-meta-fn #'forge-cp--project-meta
       forge-cp-ui-store-project-meta-fn #'forge-cp--store-project-meta
       forge-cp-ui-set-notice-fn #'forge-cp--set-notice
-      forge-cp-ui-update-ticket-fn #'forge-cp--optimistically-update-ticket)
+      forge-cp-ui-update-ticket-fn #'forge-cp--optimistically-update-ticket
+      forge-cp-doom-tickets-fn #'forge-cp--cached-tickets
+      forge-cp-doom-board-tickets-fn #'forge-cp--cached-board-tickets
+      forge-cp-doom-worktrees-fn #'forge-cp--cached-worktrees)
 
 ;;;###autoload
 (defun forge-cp-reload ()
@@ -424,6 +453,7 @@ Never starts overlapping refresh cycles."
                    "forge-cp-inspect"
                    "forge-cp-agy"
                    "forge-cp-capture"
+                   "forge-cp-doom"
                    "forge-cp")))
     (dolist (mod modules)
       (load mod nil t))
