@@ -21,6 +21,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'forge-cp-core)
+(require 'forge-cp-agy-state)
+(require 'forge-cp-triage)
 (require 'forge-cp-ui)
 
 ;;;; External Declarations
@@ -108,17 +110,17 @@
                  (eq (forge-cp-ui-agent-status buf) 'waiting))
         (let* ((stamp (or (buffer-local-value 'forge-cp-worktree-path-stamp buf)
                           (buffer-local-value 'default-directory buf)))
-               (key (forge-cp-ui--normalize-path-key stamp)))
+               (key (forge-cp-agy-state--normalize-path-key stamp)))
           (unless (and key (gethash key seen-wt-keys))
             (when key (puthash key t seen-wt-keys))
             (setq waiting (1+ waiting))))))
-    (dolist (entry forge-cp-ui--agy-states)
+    (dolist (entry forge-cp-agy-state--states)
       (let* ((ws-key (car entry))
              (info (cdr entry))
              (status (plist-get info :status))
              (conv-id (plist-get info :conversation-id))
              (updated-at (or (plist-get info :updated-at) 0.0))
-             (acked-at (and conv-id (gethash conv-id forge-cp-ui--agy-acked))))
+             (acked-at (and conv-id (gethash conv-id forge-cp-agy-state--acked))))
         (when (and (memq status '(waiting error))
                    (not (and acked-at (>= acked-at updated-at)))
                    (not (gethash ws-key seen-wt-keys)))
@@ -147,7 +149,7 @@ Keys: `:total', `:waiting', `:ci-fail', `:other', `:todo', `:active'."
       (dolist (cr (forge-cp-ticket-crs tkt))
         (when-let* ((wt (forge-cp-cr-worktree cr))
                     (wt-path (forge-cp-worktree-path wt))
-                    (key (forge-cp-ui--normalize-path-key wt-path)))
+                    (key (forge-cp-agy-state--normalize-path-key wt-path)))
           (puthash key t seen-wt-keys))
         (when (forge-cp-ui--cr-active-work-p cr)
           (setq active (1+ active)))
@@ -244,28 +246,25 @@ Keys: `:total', `:waiting', `:ci-fail', `:other', `:todo', `:active'."
     (add-to-list 'doom-modeline--fn-alist
                  '(forge-cp . doom-modeline-segment--forge-cp))))
 
+(defvar forge-cp-doom--refreshing-indicators nil
+  "Non-nil while `forge-cp-doom-refresh-indicators' is executing.")
+
 (defun forge-cp-doom-refresh-indicators (&optional poll-agy-p)
   "Recompute `forge-cp' modeline attention cache and trigger redraw if changed.
-When POLL-AGY-P is non-nil, reads Antigravity state files once (triggered by
+When POLL-AGY-P is non-nil, polls Antigravity state files once (triggered by
 `file-notify' or frame focus, never a periodic timer)."
-  (when poll-agy-p
-    (let ((fresh (forge-cp-ui-read-antigravity-states)))
-      (unless (equal fresh forge-cp-ui--agy-states)
-        (setq forge-cp-ui--agy-states fresh)
-        (when-let* ((cp-buf (get-buffer forge-cp-buffer-name)))
-          (when (and (buffer-live-p cp-buf) (get-buffer-window cp-buf t))
-            (with-current-buffer cp-buf
-              (forge-cp-ui-render forge-cp-ui--tickets
-                                  forge-cp-ui--meta
-                                  forge-cp-ui--cached-worktrees)))))))
-  (let* ((summary (forge-cp-doom-compute-attention-summary))
-         (badge (forge-cp-doom-format-modeline-badge summary))
-         (changed (not (equal badge forge-cp-doom--modeline-cache))))
-    (setq forge-cp-doom--attention-summary summary
-          forge-cp-doom--modeline-cache badge)
-    (when changed
-      (force-mode-line-update t))
-    summary))
+  (unless forge-cp-doom--refreshing-indicators
+    (let ((forge-cp-doom--refreshing-indicators t))
+      (when poll-agy-p
+        (forge-cp-agy-state-poll))
+      (let* ((summary (forge-cp-doom-compute-attention-summary))
+             (badge (forge-cp-doom-format-modeline-badge summary))
+             (changed (not (equal badge forge-cp-doom--modeline-cache))))
+        (setq forge-cp-doom--attention-summary summary
+              forge-cp-doom--modeline-cache badge)
+        (when changed
+          (force-mode-line-update t))
+        summary))))
 
 (defun forge-cp-doom--on-ui-state-change ()
   "Update global modeline radar after UI render or agent state change."
@@ -330,6 +329,7 @@ and frame focus changes — zero periodic polling overhead."
             (setq global-mode-string
                   (append global-mode-string (list forge-cp-doom--global-mode-entry)))))
         (add-hook 'forge-cp-ui-state-change-hook #'forge-cp-doom--on-ui-state-change)
+        (add-hook 'forge-cp-agy-state-change-hook #'forge-cp-doom--on-ui-state-change)
         (add-function :after after-focus-change-function #'forge-cp-doom--on-focus-change)
         (forge-cp-doom--start-state-watch)
         (forge-cp-doom-refresh-indicators t))
@@ -337,6 +337,7 @@ and frame focus changes — zero periodic polling overhead."
       (setq global-mode-string
             (delete forge-cp-doom--global-mode-entry global-mode-string)))
     (remove-hook 'forge-cp-ui-state-change-hook #'forge-cp-doom--on-ui-state-change)
+    (remove-hook 'forge-cp-agy-state-change-hook #'forge-cp-doom--on-ui-state-change)
     (remove-function after-focus-change-function #'forge-cp-doom--on-focus-change)
     (forge-cp-doom--stop-state-watch)
     (setq forge-cp-doom--modeline-cache "")
@@ -361,7 +362,7 @@ and frame focus changes — zero periodic polling overhead."
   (let* ((has-data (or (forge-cp-doom--current-tickets)
                        (and (functionp forge-cp-doom-board-tickets-fn)
                             (funcall forge-cp-doom-board-tickets-fn))
-                       forge-cp-ui--agy-states))
+                       forge-cp-agy-state--states))
          (s (and has-data (forge-cp-doom-compute-attention-summary)))
          (attn (and s (plist-get s :total)))
          (todo (and s (plist-get s :todo)))
@@ -785,7 +786,7 @@ Returns `(KIND . VALUE)':
   "Embark action: move Project v2 Status for issue CAND."
   (interactive "sIssue: ")
   (let ((tkt (forge-cp-doom--require-issue-ticket cand)))
-    (forge-cp-ui-prompt-status-for-ticket tkt)))
+    (forge-cp-triage-prompt-status-for-ticket tkt)))
 
 (defun forge-cp-embark-browse-issue (cand)
   "Embark action: open GitHub URL for issue CAND in browser."
@@ -889,7 +890,7 @@ In vanilla Emacs without `persp-mode', opens the worktree directory in Dired."
            (wt-path (and wt (forge-cp-worktree-path wt))))
       (cond
        ((and wt-path (file-directory-p wt-path))
-        (when cr (forge-cp-ui--ack-antigravity-for-cr cr))
+        (when cr (forge-cp-agy-state-ack-for-cr cr))
         (let* ((dir (file-name-as-directory (expand-file-name wt-path)))
                (ws-name (forge-cp-doom-worktree-workspace-name tkt cr))
                (persp-active (and (bound-and-true-p persp-mode)

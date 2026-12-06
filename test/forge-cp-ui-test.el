@@ -200,33 +200,10 @@
       (forge-cp-ui-next-attention)
       (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-2/fail")))))
 
-(ert-deftest forge-cp-test-antigravity-hook-states-and-ack ()
-  (let* ((tmp-dir (make-temp-file "forge-cp-agy-test-" t))
-         (now (float (truncate (float-time))))
-         (forge-cp-ui--agy-acked (make-hash-table :test 'equal))
-         (forge-cp-ui--agy-states nil))
-    (unwind-protect
-        (progn
-          (with-temp-file (expand-file-name "conv-1.json" tmp-dir)
-            (insert (format "{\"conversationId\":\"conv-1\",\"workspaces\":[\"/mnt/c/users/roman/git/worktrees/ha-collector/gh-1-fix\"],\"status\":\"running\",\"updatedAt\":%.2f}" now)))
-          (with-temp-file (expand-file-name "conv-2.json" tmp-dir)
-            (insert (format "{\"conversationId\":\"conv-2\",\"workspaces\":[\"/mnt/c/Users/roman/git/worktrees/homelab-infra/ha-collector-1-fix\"],\"status\":\"waiting\",\"updatedAt\":%.2f}" now)))
-          (let ((states (forge-cp-ui-read-antigravity-states tmp-dir now)))
-            (setq forge-cp-ui--agy-states states)
-            ;; Case-insensitive matching under /mnt/c/
-            (let ((s1 (forge-cp-ui-antigravity-status-for-path
-                       "/mnt/c/Users/roman/git/worktrees/ha-collector/gh-1-fix"))
-                  (s2 (forge-cp-ui-antigravity-status-for-path
-                       "/mnt/c/Users/roman/git/worktrees/homelab-infra/ha-collector-1-fix")))
-              (should (eq (plist-get s1 :status) 'running))
-              (should (equal (forge-cp-ui--format-agy-badge s1) "[agy:run]"))
-              (should (eq (plist-get s2 :status) 'waiting))
-              (should (equal (forge-cp-ui--format-agy-badge s2) "[agy:wait!]"))
-              ;; Acking clears waiting until a newer updatedAt arrives
-              (puthash "conv-2" now forge-cp-ui--agy-acked)
-              (should (null (forge-cp-ui-antigravity-status-for-path
-                             "/mnt/c/Users/roman/git/worktrees/homelab-infra/ha-collector-1-fix"))))))
-      (delete-directory tmp-dir t))))
+(ert-deftest forge-cp-test-ui-agy-badge-formatting ()
+  (should (equal (forge-cp-ui--format-agy-badge '(:status running)) "[agy:run]"))
+  (should (equal (forge-cp-ui--format-agy-badge '(:status waiting)) "[agy:wait!]"))
+  (should (equal (forge-cp-ui--format-agy-badge '(:status error)) "[agy:err!]")))
 
 (ert-deftest forge-cp-test-diffstat-rollup-and-kpi-filters ()
   (let* ((wt-dirty (forge-cp-worktree-create
@@ -322,101 +299,6 @@
         (should (string-match-p "src/lib.rs" txt))
         (should (string-match-p "Commits (1)" txt))
         (should (string-match-p "deadbee" txt))))))
-
-(ert-deftest forge-cp-test-project-v2-status-transitions-and-add-item ()
-  (let* ((events nil)
-         (forge-cp-ui-project-meta-fn
-          (lambda () (list :project-id "PVT_1"
-                           :status-field-id "PVTSSF_1"
-                           :status-options '(("Todo" . "opt_todo")
-                                             ("In Progress" . "opt_ip")
-                                             ("Done" . "opt_done")))))
-         (forge-cp-ui-update-ticket-fn nil)
-         (forge-cp-ui-refresh-fn nil)
-         (forge-cp-ui-fetch-issue-node-id-fn
-          (lambda (repo num cb)
-            (push (list :resolve-node repo num) events)
-            (funcall cb t "I_resolved")))
-         (forge-cp-ui-add-project-item-fn
-          (lambda (pid cid cb)
-            (push (list :add-item pid cid) events)
-            (funcall cb (list :ok t :item-id "PVTI_new" :error nil :scope-error-p nil))))
-         (forge-cp-ui-update-project-status-fn
-          (lambda (pid iid fid oid cb)
-            (push (list :update-status pid iid fid oid) events)
-            (funcall cb (list :ok t :error nil :scope-error-p nil)))))
-    ;; 1. On-board ticket updates directly without adding.
-    (let ((on-board (forge-cp-ticket-create :id "roaur/app#1" :short-id "app#1"
-                                            :repo "roaur/app" :number 1
-                                            :board-status "Todo"
-                                            :project-item-id "PVTI_existing"
-                                            :node-id "I_1")))
-      (forge-cp-ui-transition-ticket-status on-board "In Progress")
-      (should (equal (nreverse events)
-                     '((:update-status "PVT_1" "PVTI_existing" "PVTSSF_1" "opt_ip")))))
-    ;; 2. Off-board ticket without node-id resolves node-id -> adds item -> sets status.
-    (setq events nil)
-    (let ((off-board (forge-cp-ticket-create :id "roaur/app#2" :short-id "app#2"
-                                             :repo "roaur/app" :number 2
-                                             :board-status "Active"
-                                             :project-item-id nil
-                                             :node-id nil)))
-      (forge-cp-ui-transition-ticket-status off-board "Done")
-      (should (equal (nreverse events)
-                     '((:resolve-node "roaur/app" 2)
-                       (:add-item "PVT_1" "I_resolved")
-                       (:update-status "PVT_1" "PVTI_new" "PVTSSF_1" "opt_done")))))))
-
-(ert-deftest forge-cp-test-resolve-default-new-issue-status ()
-  "Default status resolution prefers Backlog, Todo, Ready, or configured override."
-  (let ((kanban '(("Backlog" . "opt-1")
-                  ("Ready" . "opt-2")
-                  ("In progress" . "opt-3")
-                  ("Done" . "opt-4")))
-        (todo-board '(("Todo" . "opt-t")
-                      ("In Progress" . "opt-ip")
-                      ("Done" . "opt-d")))
-        (custom-board '(("Done" . "opt-done")
-                        ("Triage" . "opt-triage"))))
-    (let ((forge-cp-default-new-issue-status nil))
-      (should (equal (forge-cp-ui-resolve-default-new-issue-status kanban) "Backlog"))
-      (should (equal (forge-cp-ui-resolve-default-new-issue-status todo-board) "Todo"))
-      (should (equal (forge-cp-ui-resolve-default-new-issue-status custom-board) "Triage"))
-      (should-not (forge-cp-ui-resolve-default-new-issue-status nil)))
-    (let ((forge-cp-default-new-issue-status "Ready"))
-      (should (equal (forge-cp-ui-resolve-default-new-issue-status kanban) "Ready")))))
-
-(ert-deftest forge-cp-test-auto-add-ticket-to-project ()
-  "Auto-add delegates to `forge-cp-ui-transition-ticket-status' with Backlog."
-  (let* ((tkt (forge-cp-ticket-create
-               :id "roaur/forge-cp#99"
-               :short-id "#99"
-               :repo "roaur/forge-cp"
-               :number 99
-               :title "New issue"))
-         (captured nil)
-         (meta (list :project-id "PVT_2"
-                     :status-field-id "PVTSSF_1"
-                     :status-options '(("Backlog" . "opt-b")
-                                       ("Ready" . "opt-r")
-                                       ("Done" . "opt-d"))))
-         (forge-cp-ui-project-meta-fn (lambda () meta))
-         (forge-cp-auto-add-created-issues t)
-         (forge-cp-default-new-issue-status nil))
-    (cl-letf (((symbol-function 'forge-cp-ui-transition-ticket-status)
-               (lambda (ticket status quiet-p &optional on-done)
-                 (setq captured (list ticket status quiet-p))
-                 (when (functionp on-done) (funcall on-done t nil))
-                 t)))
-      (should (forge-cp-ui-auto-add-ticket-to-project tkt))
-      (should (equal (nth 1 captured) "Backlog"))
-      (should (eq (nth 2 captured) t)))
-    ;; Disabled via defcustom: graceful no-op and calls on-done with (nil nil).
-    (let ((forge-cp-auto-add-created-issues nil)
-          (cb-res :unset))
-      (should-not (forge-cp-ui-auto-add-ticket-to-project
-                   tkt (lambda (ok err) (setq cb-res (list ok err)))))
-      (should (equal cb-res '(nil nil))))))
 
 (ert-deftest forge-cp-test-repo-face-deterministic-and-override ()
   (let ((forge-cp-repo-face-alist nil))
@@ -887,7 +769,7 @@
                (lambda (buf &rest _)
                  (push (list :add-buf (buffer-name buf)) events)))
               ((symbol-function 'forge-cp--ensure-triggers) #'ignore)
-              ((symbol-function 'forge-cp-ui-read-antigravity-states) (lambda () nil))
+              ((symbol-function 'forge-cp-agy-state-read) (lambda () nil))
               ((symbol-function 'forge-cp--build-and-render) #'ignore)
               ((symbol-function 'forge-cp-refresh) #'ignore))
       (let ((buf (forge-control-plane)))

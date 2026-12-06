@@ -21,6 +21,8 @@
 (require 'forge-cp-core)
 (require 'forge-cp-git)
 (require 'forge-cp-github)
+(require 'forge-cp-agy-state)
+(require 'forge-cp-triage)
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
 
@@ -104,13 +106,13 @@ Converts `/mnt/<drive>/...' to `<DRIVE>:\\...' and native Linux paths to
                (wsl (if (string-empty-p rest)
                         (format "/mnt/%s" drive)
                       (format "/mnt/%s/%s" drive rest))))
-          (forge-cp-ui--normalize-path-key wsl)))
+          (forge-cp-agy-state--normalize-path-key wsl)))
        ;; WSL UNC URI: file://wsl.localhost/Ubuntu-26.04/home/roman/.config/doom
        ((string-match "\\`file://\\(?:wsl\\.localhost\\|wsl\\$\\)/[^/]+\\(/.*\\)\\'" decoded)
-        (forge-cp-ui--normalize-path-key (match-string 1 decoded)))
+        (forge-cp-agy-state--normalize-path-key (match-string 1 decoded)))
        ;; Generic file:///path
        ((string-match "\\`file://\\(/.*\\)\\'" decoded)
-        (forge-cp-ui--normalize-path-key (match-string 1 decoded)))
+        (forge-cp-agy-state--normalize-path-key (match-string 1 decoded)))
        (t nil)))))
 
 (defun forge-cp-agy--extract-project-uris (parsed)
@@ -155,7 +157,7 @@ Returns a list of plists `(:id ID :name NAME :paths (WSL-PATH-KEY ...))'."
 Returns plist `(:project-id ID :project-name NAME :fallback-p BOOL :note STR)'."
   (let* ((proj-list (or projects (forge-cp-agy-load-projects)))
          (target (and base-repo-path
-                      (forge-cp-ui--normalize-path-key base-repo-path)))
+                      (forge-cp-agy-state--normalize-path-key base-repo-path)))
          (exact nil)
          (best-umbrella nil)
          (best-len -1))
@@ -622,9 +624,9 @@ When BATCH-P is non-nil, suppresses per-item full refreshes and echo spam."
                                      (truncate-string-to-width cid 8 nil nil nil)
                                    "ok")
                                  (if fallback-note (concat " — " fallback-note) ""))
-                        (forge-cp-ui-poll-antigravity-states))
+                        (forge-cp-agy-state-poll))
                       (let ((transitioned (and auto-transition
-                                               (forge-cp-ui-maybe-auto-transition-ticket ticket))))
+                                               (forge-cp-triage-maybe-auto-transition-ticket ticket))))
                         (unless (or batch-p transitioned)
                           (when (functionp forge-cp-ui-refresh-fn)
                             (funcall forge-cp-ui-refresh-fn t))))
@@ -1149,7 +1151,7 @@ Optional ON-COMPLETE receives `(:ok-count N :fail-count M :results LIST)'."
                                           mode model-label res-list)))
                         (when ok-ids
                           (forge-cp-ui-clear-marks ok-ids))
-                        (forge-cp-ui-poll-antigravity-states)
+                        (forge-cp-agy-state-poll)
                         (when (functionp forge-cp-ui-refresh-fn)
                           (funcall forge-cp-ui-refresh-fn t))
                         (when (or (eq forge-cp-batch-report-display 'always)
@@ -1242,7 +1244,7 @@ On creation, opens `forge-cp-agy-dispatch-menu' for the new issue."
        (let ((create-fn (or forge-cp-agy-create-issue-fn
                             #'forge-cp-github-create-issue-async))
              (auto-add-fn (or forge-cp-agy-auto-add-issue-fn
-                              #'forge-cp-ui-auto-add-ticket-to-project)))
+                              #'forge-cp-triage-auto-add-ticket-to-project)))
          (funcall
           create-fn chosen-repo title body
           (lambda (ok ticket-or-err)

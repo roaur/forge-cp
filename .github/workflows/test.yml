@@ -36,6 +36,7 @@ jobs:
             -f batch-byte-compile \
               forge-cp-core.el forge-cp-git.el forge-cp-github.el \
               forge-cp-pane.el forge-cp-compose.el \
+              forge-cp-agy-state.el forge-cp-triage.el \
               forge-cp-ui.el forge-cp-inspect.el forge-cp-agy.el \
               forge-cp-capture.el forge-cp-doom.el forge-cp.el
 

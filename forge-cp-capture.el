@@ -27,6 +27,7 @@
 (require 'forge-cp-git)
 (require 'forge-cp-github)
 (require 'forge-cp-compose)
+(require 'forge-cp-triage)
 (require 'forge-cp-ui)
 
 ;;;; External Declarations
@@ -698,14 +699,14 @@ lightweight Project v2 metadata first before adding the item."
     (when (functionp on-done) (funcall on-done nil nil))
     nil)
    (t
-    (let ((meta (or (let ((m (forge-cp-ui--project-meta)))
+    (let ((meta (or (let ((m (forge-cp-triage--project-meta)))
                       (when (forge-cp-capture--project-meta-complete-p m) m))
                     (when (forge-cp-capture--project-meta-complete-p
                            forge-cp-capture--project-meta-fallback)
                       forge-cp-capture--project-meta-fallback))))
       (if meta
           (let ((forge-cp-ui-project-meta-fn (lambda () meta)))
-            (forge-cp-ui-auto-add-ticket-to-project ticket on-done))
+            (forge-cp-triage-auto-add-ticket-to-project ticket on-done))
         (let ((fetch-fn (or forge-cp-capture-fetch-project-meta-fn
                             #'forge-cp-github-fetch-project-meta-async)))
           (funcall
@@ -721,9 +722,9 @@ lightweight Project v2 metadata first before adding the item."
                               :status-options (plist-get res :status-options))))
                    (forge-cp-capture--store-project-meta fresh-meta)
                    (let ((forge-cp-ui-project-meta-fn (lambda () fresh-meta)))
-                     (forge-cp-ui-auto-add-ticket-to-project ticket on-done)))
+                     (forge-cp-triage-auto-add-ticket-to-project ticket on-done)))
                (when (plist-get res :scope-error-p)
-                 (forge-cp-ui--surface-project-notice (plist-get res :error)))
+                 (forge-cp-triage--surface-project-notice (plist-get res :error)))
                (when (functionp on-done)
                  (funcall on-done nil (plist-get res :error))))))))))))
 
