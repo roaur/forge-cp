@@ -2890,5 +2890,563 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
         (when (buffer-live-p insp-buf) (kill-buffer insp-buf))
         (when (buffer-live-p cp-buf) (kill-buffer cp-buf))))))
 
+;;;; Phase 4: Doom Ergonomics & Batch / Parallel Fleet Kickoff Tests
+
+(ert-deftest forge-cp-test-modeline-attention-radar ()
+  "Global modeline indicator tracks attention without polling and toggles cleanly."
+  (let ((real-cp (get-buffer forge-cp-buffer-name)))
+    (when (buffer-live-p real-cp) (kill-buffer real-cp)))
+  (let ((cp-buf (get-buffer-create forge-cp-buffer-name))
+        (temp-agy (make-temp-file "forge-cp-agy-ml-" t))
+        (orig-state-dir forge-cp-antigravity-state-dir)
+        (orig-agy-states forge-cp-ui--agy-states)
+        (orig-gms (copy-sequence (and (boundp 'global-mode-string) global-mode-string)))
+        (orig-ml-mode (bound-and-true-p forge-cp-modeline-mode))
+        (orig-show-clear forge-cp-modeline-show-when-clear)
+        (orig-cache forge-cp--cache))
+    (unwind-protect
+        (let* ((wt-dir (make-temp-file "forge-cp-ml-wt-" t))
+               (cr-fail (forge-cp-cr-create
+                         :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app"
+                         :number 1 :title "Failing PR" :status 'open
+                         :branch "gh-1/fail" :ci-status 'fail))
+               (cr-agy (forge-cp-cr-create
+                        :forge 'github :ticket-id "roaur/app#2" :repo "roaur/app"
+                        :number 2 :title "Waiting Agy PR" :status 'draft
+                        :branch "gh-2/agy" :ci-status 'pass
+                        :worktree (forge-cp-worktree-create
+                                   :repo "roaur/app" :repo-root "/tmp/app"
+                                   :branch "gh-2/agy" :path wt-dir)))
+               (t-active (forge-cp-ticket-create
+                          :id "roaur/app#1" :short-id "app#1" :repo "roaur/app"
+                          :number 1 :title "Active fail" :board-status "In Progress"
+                          :crs (list cr-fail)))
+               (t-agy (forge-cp-ticket-create
+                       :id "roaur/app#2" :short-id "app#2" :repo "roaur/app"
+                       :number 2 :title "Active agy" :board-status "In Progress"
+                       :crs (list cr-agy)))
+               (t-todo (forge-cp-ticket-create
+                        :id "roaur/app#3" :short-id "app#3" :repo "roaur/app"
+                        :number 3 :title "Queued todo" :board-status "Todo" :crs nil)))
+          (unwind-protect
+              (progn
+                (with-temp-file (expand-file-name "conv-ml-1.json" temp-agy)
+                  (insert (json-serialize
+                           `((conversationId . "conv-ml-1")
+                             (workspaces . [,(directory-file-name wt-dir)])
+                             (status . "waiting")
+                             (updatedAt . ,(float-time))))))
+                (setq forge-cp-antigravity-state-dir temp-agy
+                      forge-cp-modeline-show-when-clear nil)
+                (with-current-buffer cp-buf
+                  (forge-control-plane-mode)
+                  (forge-cp-modeline-mode 1)
+                  (should (member forge-cp-doom--global-mode-entry global-mode-string))
+                  (forge-cp-ui-render (list t-active t-agy t-todo)
+                                      (list :project-title "Board" :todo-count 1))
+                  ;; Hook updated cached summary & badge immediately on render
+                  (should (= (plist-get forge-cp-doom--attention-summary :total) 2))
+                  (should (= (plist-get forge-cp-doom--attention-summary :waiting) 1))
+                  (should (= (plist-get forge-cp-doom--attention-summary :ci-fail) 1))
+                  (should (= (plist-get forge-cp-doom--attention-summary :todo) 1))
+                  (let ((badge (forge-cp-doom-modeline-string)))
+                    (should (string-match-p "forge-cp ⚠2: 1w 1✗" badge))
+                    (should (get-text-property 0 'help-echo badge))
+                    (should (keymapp (get-text-property 0 'local-map badge))))
+                  ;; Clear all attention -> badge becomes empty string when show-when-clear is nil
+                  (delete-file (expand-file-name "conv-ml-1.json" temp-agy))
+                  (setq forge-cp-ui--agy-states nil)
+                  (forge-cp-ui-render (list t-todo) (list :project-title "Board" :todo-count 1))
+                  (should (= (plist-get forge-cp-doom--attention-summary :total) 0))
+                  (should (string= (forge-cp-doom-modeline-string) ""))
+                  ;; With show-when-clear t -> renders clear pill
+                  (let ((forge-cp-modeline-show-when-clear t))
+                    (forge-cp-doom-refresh-indicators nil)
+                    (should (string-match-p "forge-cp ✓" (forge-cp-doom-modeline-string))))
+                  ;; Disabling mode removes global-mode-string entry and clears cache
+                  (forge-cp-modeline-mode -1)
+                  (should-not (member forge-cp-doom--global-mode-entry global-mode-string))
+                  (should (string= (forge-cp-doom-modeline-string) ""))))
+            (delete-directory wt-dir t)))
+      (if orig-ml-mode (forge-cp-modeline-mode 1) (forge-cp-modeline-mode -1))
+      (setq forge-cp-antigravity-state-dir orig-state-dir
+            forge-cp-ui--agy-states orig-agy-states
+            forge-cp-modeline-show-when-clear orig-show-clear
+            forge-cp--cache orig-cache
+            global-mode-string orig-gms)
+      (delete-directory temp-agy t)
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-doom-dashboard-setup ()
+  "Doom dashboard helper registers button idempotently and formats cached status."
+  (dlet ((+dashboard-menu-sections
+          '(("Recently opened files" :action recentf-open-files)))
+         (+dashboard-functions
+          '(+dashboard-widget-banner +dashboard-widget-shortmenu +dashboard-widget-footer))
+         (+doom-dashboard-menu-sections
+          '(("Recently opened files" :action recentf-open-files)))
+         (+doom-dashboard-functions
+          '(doom-dashboard-widget-banner +doom-dashboard-widget-shortmenu doom-dashboard-widget-footer)))
+    (let ((cp-buf (get-buffer-create forge-cp-buffer-name))
+          (orig-agy forge-cp-ui--agy-states))
+    (unwind-protect
+        (progn
+          ;; Register twice to verify idempotency
+          (forge-cp-dashboard-setup)
+          (forge-cp-dashboard-setup)
+          (should (= 1 (cl-count-if (lambda (e) (equal (car e) "Git Control Plane"))
+                                    +dashboard-menu-sections)))
+          (should (= 1 (cl-count-if (lambda (e) (equal (car e) "Git Control Plane"))
+                                    +doom-dashboard-menu-sections)))
+          (should (equal (caar +dashboard-menu-sections) "Git Control Plane"))
+          (should (= 1 (cl-count #'forge-cp-dashboard-widget-status +dashboard-functions)))
+          (should (= 1 (cl-count #'forge-cp-dashboard-widget-status +doom-dashboard-functions)))
+          (should (eq (nth 2 +dashboard-functions) #'forge-cp-dashboard-widget-status))
+          ;; Live cached status string reflects attention & Todo counts
+          (with-current-buffer cp-buf
+            (forge-control-plane-mode)
+            (let ((t1 (forge-cp-ticket-create
+                       :id "roaur/app#5" :short-id "app#5" :repo "roaur/app"
+                       :number 5 :title "Failing" :board-status "In Progress"
+                       :crs (list (forge-cp-cr-create
+                                   :forge 'github :ticket-id "roaur/app#5"
+                                   :repo "roaur/app" :number 5
+                                   :title "PR" :status 'open :branch "gh-5/x"
+                                   :ci-status 'fail)))))
+              (forge-cp-ui-render (list t1) (list :project-title "P" :todo-count 4))))
+          (let ((status-str (forge-cp-doom-dashboard-status-string)))
+            (should status-str)
+            (should (string-match-p "⚠ 1 attn" status-str))
+            (should (string-match-p "4 Todo" status-str))))
+      (setq forge-cp-ui--agy-states orig-agy)
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf))))))
+
+(ert-deftest forge-cp-test-issue-picker-marginalia-and-embark ()
+  "Issue picker provides Marginalia annotations, category metadata, and Embark actions."
+  (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))
+         (wt-dir (make-temp-file "forge-cp-embark-wt-" t))
+         (orig-cache forge-cp--cache)
+         (orig-kill-ring kill-ring))
+    (unwind-protect
+        (let* ((wt (forge-cp-worktree-create
+                    :repo "roaur/app" :repo-root "/tmp/app"
+                    :branch "gh-12/embark" :path wt-dir :dirty t))
+               (board-tkt (forge-cp-ticket-create
+                           :id "roaur/app#12" :short-id "app#12" :repo "roaur/app"
+                           :number 12 :title "Add Embark" :board-status "In Progress"
+                           :project-item-id "PVTI_12"
+                           :labels '("enhancement" "ui")))
+               (open-issue (forge-cp-ticket-create
+                            :id "roaur/app#12" :short-id "app#12" :repo "roaur/app"
+                            :number 12 :title "Add Embark"
+                            :url "https://github.com/roaur/app/issues/12"
+                            :board-status "Open"
+                            :labels '("enhancement" "ui")))
+               (captured-table nil))
+          (with-current-buffer cp-buf
+            (forge-control-plane-mode)
+            (setq forge-cp-ui--cached-worktrees (list wt))
+            (forge-cp-ui-render (list board-tkt) (list :project-title "P")))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table &rest _)
+                       (setq captured-table table)
+                       (let ((all (funcall table "" nil t)))
+                         (cadr all)))))
+            (let ((res (forge-cp-doom-read-issue "Pick: " (list open-issue) :allow-create t)))
+              (should (eq (car res) :ticket))
+              (should (equal (forge-cp-ticket-id (cdr res)) "roaur/app#12"))
+              (should (equal (forge-cp-ticket-board-status (cdr res)) "In Progress"))
+              ;; Verify completion metadata category + sort + annotation-function
+              (let* ((md (cdr (funcall captured-table "" nil 'metadata)))
+                     (cands (funcall captured-table "" nil t))
+                     (issue-cand (cadr cands))
+                     (ann (forge-cp-doom-issue-annotation issue-cand))
+                     (marg (forge-cp-doom-marginalia-annotate-issue issue-cand)))
+                (should (eq (alist-get 'category md) 'forge-cp-issue))
+                (should (eq (alist-get 'display-sort-function md) #'identity))
+                (should (equal (car cands) forge-cp-agy--create-new-label))
+                (should (string-match-p "In Progress" ann))
+                (should (string-match-p "\\[wt\\*\\]" ann))
+                (should (string-match-p "In Progress" marg))
+                (should (string-match-p "enhancement" marg))
+                (should (string-match-p "\\[wt\\*\\]" marg))
+                ;; Verify Embark map bindings & action execution
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "i"))
+                            #'forge-cp-embark-inspect-issue))
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "r"))
+                            #'forge-cp-embark-refine-issue))
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "a"))
+                            #'forge-cp-embark-dispatch-issue))
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "s"))
+                            #'forge-cp-embark-move-status))
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "o"))
+                            #'forge-cp-embark-browse-issue))
+                (should (eq (lookup-key forge-cp-embark-issue-map (kbd "y"))
+                            #'forge-cp-embark-copy-ref))
+                ;; Copy #N and owner/repo#N
+                (forge-cp-embark-copy-ref issue-cand nil)
+                (should (equal (car kill-ring) "#12"))
+                (forge-cp-embark-copy-ref issue-cand t)
+                (should (equal (car kill-ring) "roaur/app#12"))
+                ;; Sentinel rejects Embark action cleanly
+                (should-error (forge-cp-embark-copy-ref (car cands) nil)
+                              :type 'user-error)
+                ;; Browse, Inspect, Refine, Dispatch, Move Status delegate properly
+                (let ((browsed nil) (inspected nil) (refined nil) (dispatched nil) (moved nil))
+                  (cl-letf (((symbol-function 'browse-url)
+                             (lambda (u) (setq browsed u)))
+                            ((symbol-function 'forge-cp-inspect--show-target)
+                             (lambda (kind tgt _p _s) (setq inspected (cons kind (forge-cp-ticket-id tgt)))))
+                            ((symbol-function 'forge-cp-agy-refine-ticket)
+                             (lambda (tgt) (setq refined (forge-cp-ticket-id tgt))))
+                            ((symbol-function 'forge-cp-agy--open-dispatch-menu)
+                             (lambda (tgt _cr) (setq dispatched (forge-cp-ticket-id tgt))))
+                            ((symbol-function 'forge-cp-ui-prompt-status-for-ticket)
+                             (lambda (tgt) (setq moved (forge-cp-ticket-id tgt)))))
+                    (forge-cp-embark-browse-issue issue-cand)
+                    (forge-cp-embark-inspect-issue issue-cand)
+                    (forge-cp-embark-refine-issue issue-cand)
+                    (forge-cp-embark-dispatch-issue issue-cand)
+                    (forge-cp-embark-move-status issue-cand)
+                    (should (equal browsed "https://github.com/roaur/app/issues/12"))
+                    (should (equal inspected '(ticket . "roaur/app#12")))
+                    (should (equal refined "roaur/app#12"))
+                    (should (equal dispatched "roaur/app#12"))
+                    (should (equal moved "roaur/app#12"))))))))
+      (setq forge-cp--cache orig-cache
+            kill-ring orig-kill-ring)
+      (delete-directory wt-dir t)
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-worktree-workspace-jump ()
+  "Pressing `W' switches to dedicated Doom workspace `<repo>#<N>' at worktree."
+  (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))
+         (wt-dir (make-temp-file "forge-cp-ws-wt-" t))
+         (opened-dired-buf nil))
+    (unwind-protect
+        (let* ((wt (forge-cp-worktree-create
+                    :repo "roaur/forge-cp" :repo-root "/tmp/forge-cp"
+                    :branch "gh-7/ergonomics" :path wt-dir))
+               (cr (forge-cp-cr-create
+                    :forge 'github :ticket-id "roaur/forge-cp#7"
+                    :repo "roaur/forge-cp" :number 18 :title "Phase 4"
+                    :status 'open :branch "gh-7/ergonomics" :worktree wt))
+               (tkt (forge-cp-ticket-create
+                     :id "roaur/forge-cp#7" :short-id "forge-cp#7"
+                     :repo "roaur/forge-cp" :number 7
+                     :title "Phase 4" :board-status "In Progress"
+                     :crs (list cr)))
+               (unlinked-cr (forge-cp-cr-create
+                             :forge 'github :ticket-id "UNLINKED"
+                             :repo "roaur/forge-cp" :number nil :title "spike"
+                             :status 'not-opened :branch "feat/spike" :worktree wt)))
+          (should (equal (forge-cp-doom-worktree-workspace-name tkt cr) "forge-cp#7"))
+          (should (equal (forge-cp-doom-worktree-workspace-name nil unlinked-cr)
+                         "forge-cp:feat-spike"))
+          (with-current-buffer cp-buf
+            (forge-control-plane-mode)
+            (forge-cp-ui-render (list tkt) (list :project-title "P"))
+            (let ((cr-sec nil))
+              (magit-map-sections
+               (lambda (s)
+                 (when (object-of-class-p s 'forge-cp-cr-section)
+                   (setq cr-sec s)))
+               magit-root-section)
+              (should cr-sec)
+              (goto-char (oref cr-sec start))
+              ;; Mock active Doom persp-mode workspaces
+              (let ((persp-mode t)
+                    (switched nil)
+                    (added nil)
+                    (displayed nil))
+                (cl-letf (((symbol-function '+workspace-exists-p) (lambda (_n) nil))
+                          ((symbol-function '+workspace-switch)
+                           (lambda (name auto-create) (setq switched (list name auto-create))))
+                          ((symbol-function 'persp-add-buffer)
+                           (lambda (buf) (setq added buf)))
+                          ((symbol-function '+workspace/display)
+                           (lambda () (setq displayed t)))
+                          ((symbol-function 'dired-noselect)
+                           (lambda (dir)
+                             (setq opened-dired-buf (get-buffer-create (format "*dired:%s*" dir)))
+                             opened-dired-buf))
+                          ((symbol-function 'switch-to-buffer) #'ignore))
+                  (forge-cp-ui-open-worktree-workspace)
+                  (should (equal switched '("forge-cp#7" t)))
+                  (should (eq added opened-dired-buf))
+                  (should displayed))))))
+      (when (buffer-live-p opened-dired-buf) (kill-buffer opened-dired-buf))
+      (delete-directory wt-dir t)
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-evil-navigation-polish ()
+  "Navigation commands `gj'/`gk', `]'/`[', `K', and `gd' work cleanly."
+  (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))
+         (wt-dir (make-temp-file "forge-cp-nav-wt-" t))
+         (dired-target nil))
+    (unwind-protect
+        (let* ((wt (forge-cp-worktree-create
+                    :repo "roaur/app" :repo-root "/tmp/app"
+                    :branch "gh-1/one" :path wt-dir))
+               (cr1 (forge-cp-cr-create
+                     :forge 'github :ticket-id "roaur/app#1" :repo "roaur/app"
+                     :number 1 :title "Fail 1" :status 'open
+                     :branch "gh-1/one" :ci-status 'fail :worktree wt))
+               (cr2 (forge-cp-cr-create
+                     :forge 'github :ticket-id "roaur/app#2" :repo "roaur/app"
+                     :number 2 :title "Clean 2" :status 'open
+                     :branch "gh-2/two" :ci-status 'pass))
+               (cr3 (forge-cp-cr-create
+                     :forge 'github :ticket-id "roaur/app#3" :repo "roaur/app"
+                     :number 3 :title "Conflict 3" :status 'open
+                     :branch "gh-3/three" :mergeable 'conflicting))
+               (t1 (forge-cp-ticket-create
+                    :id "roaur/app#1" :short-id "app#1" :repo "roaur/app"
+                    :number 1 :title "Story One" :board-status "In Progress" :crs (list cr1)))
+               (t2 (forge-cp-ticket-create
+                    :id "roaur/app#2" :short-id "app#2" :repo "roaur/app"
+                    :number 2 :title "Story Two" :board-status "In Progress" :crs (list cr2)))
+               (t3 (forge-cp-ticket-create
+                    :id "roaur/app#3" :short-id "app#3" :repo "roaur/app"
+                    :number 3 :title "Story Three" :board-status "In Progress" :crs (list cr3))))
+          (with-current-buffer cp-buf
+            (forge-control-plane-mode)
+            (setq forge-cp-ui--group-by 'story)
+            (forge-cp-ui-render (list t1 t2 t3) (list :project-title "P"))
+            (goto-char (point-min))
+            ;; gj / gk navigate strictly between Stories
+            (forge-cp-ui-next-story)
+            (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#1"))
+            (forge-cp-ui-next-story)
+            (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#2"))
+            (forge-cp-ui-next-story)
+            (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#3"))
+            (forge-cp-ui-prev-story)
+            (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#2"))
+            (forge-cp-ui-prev-story)
+            (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point)) "roaur/app#1"))
+            ;; ] / [ cycle forward/backward through attention CRs with wrap-around
+            (goto-char (point-min))
+            (forge-cp-ui-next-attention-item)
+            (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/one"))
+            (forge-cp-ui-next-attention-item)
+            (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-3/three"))
+            (forge-cp-ui-next-attention-item)
+            (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/one"))
+            (forge-cp-ui-prev-attention-item)
+            (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-3/three"))
+            (forge-cp-ui-prev-attention-item)
+            (should (equal (forge-cp-cr-branch (forge-cp-ui--cr-at-point)) "gh-1/one"))
+            ;; gd on CR with worktree opens worktree directory in right pane
+            (cl-letf (((symbol-function 'dired-noselect)
+                       (lambda (dir)
+                         (setq dired-target dir)
+                         (get-buffer-create "*forge-cp-test-dired*")))
+                      ((symbol-function 'forge-cp--display-in-right-pane)
+                       (lambda (_buf) (selected-window))))
+              (forge-cp-ui-goto-definition)
+              (should (equal (directory-file-name dired-target)
+                             (directory-file-name (expand-file-name wt-dir)))))
+            ;; Keymap bindings for K, ], [, *, u, U, W
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "K")) #'forge-cp-ui-inspect))
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "]")) #'forge-cp-ui-next-attention-item))
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "[")) #'forge-cp-ui-prev-attention-item))
+            (should (eq (lookup-key forge-control-plane-mode-map (kbd "W")) #'forge-cp-ui-open-worktree-workspace))))
+      (when (get-buffer "*forge-cp-test-dired*")
+        (kill-buffer "*forge-cp-test-dired*"))
+      (delete-directory wt-dir t)
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-todo-row-marking-and-batch-fleet ()
+  "Marking Todo rows (`*'/`u'/`U') feeds parallel batch dispatch with isolated worktrees."
+  (let* ((cp-buf (get-buffer-create forge-cp-buffer-name))
+         (report-buf-name forge-cp-batch-report-buffer-name)
+         (orig-repo-dirs forge-cp-repo-directories)
+         (orig-wt-root forge-cp-worktree-root)
+         (orig-auto-trans forge-cp-auto-transition-on-dispatch)
+         (orig-report-disp forge-cp-batch-report-display)
+         (tmp-root (make-temp-file "forge-cp-batch-" t))
+         (repos-dir (expand-file-name "repos" tmp-root))
+         (repo-app (expand-file-name "app" repos-dir))
+         (wt-root (expand-file-name "worktrees" tmp-root)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name ".git" repo-app) t)
+          (setq forge-cp-repo-directories (list repos-dir)
+                forge-cp-worktree-root wt-root
+                forge-cp-auto-transition-on-dispatch nil
+                forge-cp-batch-report-display 'on-failure)
+          (let* ((t-active (forge-cp-ticket-create
+                            :id "roaur/app#1" :short-id "app#1" :repo "roaur/app"
+                            :number 1 :title "Active story" :board-status "In Progress"))
+                 (t-todo-1 (forge-cp-ticket-create
+                            :id "roaur/app#2" :short-id "app#2" :repo "roaur/app"
+                            :number 2 :title "Nightly task" :board-status "Todo"
+                            :body "Build feature two."))
+                 (t-todo-2 (forge-cp-ticket-create
+                            :id "roaur/app#3" :short-id "app#3" :repo "roaur/app"
+                            :number 3 :title "Nightly task" :board-status "Backlog"
+                            :body "Build feature three."))
+                 (t-todo-noclone (forge-cp-ticket-create
+                                  :id "roaur/missing#4" :short-id "missing#4"
+                                  :repo "roaur/missing" :number 4
+                                  :title "Missing repo task" :board-status "Todo")))
+            ;; Verify refine and goal prompt generation
+            (let ((refine-prompt (forge-cp-agy-build-prompt
+                                  t-todo-1 :mode 'refine :base-repo-path repo-app))
+                  (goal-prompt (forge-cp-agy-build-prompt
+                                t-todo-1 :mode 'goal
+                                :worktree-path (expand-file-name "app/gh-2-nightly-task" wt-root)
+                                :base-repo-path repo-app
+                                :branch "gh-2/nightly-task")))
+              (should (string-match-p "read-only refinement pass" refine-prompt))
+              (should (string-match-p "gh issue comment" refine-prompt))
+              (should (string-match-p "^/goal Autonomously plan, implement, and verify" goal-prompt))
+              (should (string-match-p "Autonomous fleet run" goal-prompt)))
+            ;; Render in Repo grouping mode and test marking
+            (with-current-buffer cp-buf
+              (forge-control-plane-mode)
+              (setq forge-cp-ui--group-by 'repo
+                    forge-cp-ui--include-todo t)
+              (forge-cp-ui-render (list t-active t-todo-1 t-todo-2 t-todo-noclone)
+                                  (list :project-title "P" :todo-count 3))
+              ;; Non-Todo Story cannot be marked
+              (let ((s1 nil) (s2 nil) (s3 nil) (s4 nil))
+                (magit-map-sections
+                 (lambda (s)
+                   (when (object-of-class-p s 'forge-cp-ticket-section)
+                     (pcase (forge-cp-ticket-id (oref s value))
+                       ("roaur/app#1" (setq s1 s))
+                       ("roaur/app#2" (setq s2 s))
+                       ("roaur/app#3" (setq s3 s))
+                       ("roaur/missing#4" (setq s4 s)))))
+                 magit-root-section)
+                (should (and s1 s2 s3 s4))
+                (goto-char (oref s1 start))
+                (should-error (forge-cp-ui-toggle-mark) :type 'user-error)
+                ;; Mark s2, s3, s4
+                (goto-char (oref s2 start))
+                (forge-cp-ui-toggle-mark)
+                ;; Should advance cursor to next story automatically
+                (should (equal (forge-cp-ticket-id (forge-cp-ui--ticket-at-point))
+                               "roaur/app#3"))
+                (forge-cp-ui-toggle-mark)
+                (magit-map-sections
+                 (lambda (s)
+                   (when (and (object-of-class-p s 'forge-cp-ticket-section)
+                              (equal (forge-cp-ticket-id (oref s value)) "roaur/missing#4"))
+                     (goto-char (oref s start))))
+                 magit-root-section)
+                (forge-cp-ui-toggle-mark)
+                (should (= (length (forge-cp-ui-marked-tickets)) 3))
+                (should (string-match-p "★ 3 marked" (buffer-string)))
+                ;; Verify `*' indicator renders in both Repo and Story grouping modes
+                (should (string-match-p "\\* \\[Todo\\] #2" (buffer-string)))
+                (setq forge-cp-ui--group-by 'story)
+                (forge-cp-ui-render (list t-active t-todo-1 t-todo-2 t-todo-noclone)
+                                    (list :project-title "P" :todo-count 3))
+                (should (string-match-p "\\* \\[Todo\\]  app#2" (buffer-string)))
+                ;; Unmark s3 with `u', then re-mark for batch test
+                (magit-map-sections
+                 (lambda (s)
+                   (when (and (object-of-class-p s 'forge-cp-ticket-section)
+                              (equal (forge-cp-ticket-id (oref s value)) "roaur/app#3"))
+                     (goto-char (oref s start))))
+                 magit-root-section)
+                (forge-cp-ui-unmark-story)
+                (should (= (length (forge-cp-ui-marked-tickets)) 2))
+                (magit-map-sections
+                 (lambda (s)
+                   (when (and (object-of-class-p s 'forge-cp-ticket-section)
+                              (equal (forge-cp-ticket-id (oref s value)) "roaur/app#3"))
+                     (goto-char (oref s start))))
+                 magit-root-section)
+                (forge-cp-ui-toggle-mark)
+                (should (= (length (forge-cp-ui-marked-tickets)) 3))
+                ;; Pressing `A' with marks opens batch dispatch instead of single dispatch
+                (let* ((batch-opened nil)
+                       (forge-cp-ui-agy-batch-dispatch-fn
+                        (lambda (tkts) (setq batch-opened (mapcar #'forge-cp-ticket-id tkts)))))
+                  (forge-cp-ui-send-to-antigravity nil)
+                  (should (equal batch-opened '("roaur/app#2" "roaur/missing#4" "roaur/app#3"))))
+                ;; Fan out parallel /goal fleet; missing#4 fails cleanly without aborting app#2/#3
+                (let* ((created-branches nil)
+                       (dispatched-payloads nil)
+                       (batch-summary nil)
+                      (forge-cp-ui-refresh-fn nil)
+                      (forge-cp-ui-add-worktree-fn nil)
+                      (forge-cp-agy-fetch-issue-details-fn
+                       (lambda (_repo _num cb) (funcall cb (list :ok t :body "Body" :comments nil))))
+                      (forge-cp-agy-create-worktree-fn
+                       (lambda (_base branch _rem cb)
+                         (push branch created-branches)
+                         (funcall cb t (expand-file-name
+                                        (forge-cp-worktree-slug branch)
+                                        (expand-file-name "app" wt-root)))))
+                      (forge-cp-agy-dispatch-fn
+                       (lambda (payload cb)
+                         (push payload dispatched-payloads)
+                         (funcall cb t (list :conversation-id
+                                             (concat "cid-" (plist-get payload :issue-id)))))))
+                  (cl-letf (((symbol-function 'forge-cp-git-list-base-repos)
+                             (lambda (&optional _wts) (list (cons "roaur/app" repo-app))))
+                            ((symbol-function 'forge-cp--display-in-right-pane)
+                             (lambda (_b) (selected-window))))
+                    (let ((bs (forge-cp-agy--build-batch-session (forge-cp-ui-marked-tickets))))
+                      (forge-cp-agy--execute-batch-dispatch
+                       bs (lambda (res) (setq batch-summary res)))))
+                  (should batch-summary)
+                  (should (= (plist-get batch-summary :ok-count) 2))
+                  (should (= (plist-get batch-summary :fail-count) 1))
+                  (should (= (length created-branches) 2))
+                  ;; Branch slugs are distinct even when issue titles are identical
+                  (should (= (length (cl-delete-duplicates created-branches :test #'equal)) 2))
+                  (should (= (length dispatched-payloads) 2))
+                  (dolist (p dispatched-payloads)
+                    (should (string-prefix-p "/goal " (string-trim (plist-get p :prompt))))
+                    (should (plist-get p :worktree-path)))
+                  ;; Succeeded items cleared from marks; failed item remains marked for retry
+                  (should (equal (mapcar #'forge-cp-ticket-id (forge-cp-ui-marked-tickets))
+                                 '("roaur/missing#4")))
+                  ;; Batch report buffer lists both successes and the failure reason
+                  (with-current-buffer report-buf-name
+                    (should (string-match-p "Succeeded: 2/3" (buffer-string)))
+                    (should (string-match-p "✓ OK    roaur/app#2" (buffer-string)))
+                    (should (string-match-p "✓ OK    roaur/app#3" (buffer-string)))
+                    (should (string-match-p "✗ FAIL  roaur/missing#4" (buffer-string)))
+                    (should (string-match-p "No local clone found" (buffer-string)))))
+                ;; Also verify batch Refine preset runs worktree-less
+                (let* ((refine-payloads nil)
+                       (refine-summary nil)
+                      (forge-cp-ui-refresh-fn nil)
+                      (forge-cp-agy-fetch-issue-details-fn
+                       (lambda (_repo _num cb) (funcall cb (list :ok t :body "Notes" :comments nil))))
+                      (forge-cp-agy-dispatch-fn
+                       (lambda (payload cb)
+                         (push payload refine-payloads)
+                         (funcall cb t (list :conversation-id "cid-ref")))))
+                  (cl-letf (((symbol-function 'forge-cp-git-list-base-repos)
+                             (lambda (&optional _wts) (list (cons "roaur/app" repo-app)))))
+                    (let ((bs (forge-cp-agy--build-batch-session (list t-todo-1))))
+                      (setq forge-cp-agy--batch-session bs)
+                      (forge-cp-agy-batch-preset-refine)
+                      (forge-cp-agy--execute-batch-dispatch
+                       forge-cp-agy--batch-session
+                       (lambda (res) (setq refine-summary res)))))
+                  (should (= (plist-get refine-summary :ok-count) 1))
+                  (should (null (plist-get (car refine-payloads) :worktree-path)))
+                  (should (string-match-p "read-only refinement pass"
+                                          (plist-get (car refine-payloads) :prompt))))
+                ;; `U' clears all remaining marks
+                (forge-cp-ui-unmark-all)
+                (should (null (forge-cp-ui-marked-tickets)))))))
+      (setq forge-cp-repo-directories orig-repo-dirs
+            forge-cp-worktree-root orig-wt-root
+            forge-cp-auto-transition-on-dispatch orig-auto-trans
+            forge-cp-batch-report-display orig-report-disp)
+      (delete-directory tmp-root t)
+      (when (get-buffer report-buf-name) (kill-buffer report-buf-name))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
 (provide 'forge-cp-test)
 ;;; forge-cp-test.el ends here
