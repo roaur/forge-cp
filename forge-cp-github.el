@@ -1369,7 +1369,146 @@ Invokes CALLBACK with `(:ok BOOL :issues LIST :error STR)'."
                                                (plist-get res :exit-code))
                                      stderr)))))))))))
 
-(defun forge-cp-github-parse-created-issue-url (output repo title body)
+(defconst forge-cp-github--project-meta-fields
+  "id
+number
+title
+closed
+url
+field(name: \"Status\") {
+  ... on ProjectV2SingleSelectField {
+    id
+    name
+    options {
+      id
+      name
+    }
+  }
+}"
+  "Lightweight GraphQL fields for resolving Project v2 metadata without items.")
+
+(defun forge-cp-github--build-project-meta-query (&optional project-number)
+  "Build lightweight GraphQL query fetching only Project v2 Status metadata."
+  (let ((project-block
+         (if (integerp project-number)
+             (format "projectV2(number: %d) {\n%s\n}"
+                     project-number forge-cp-github--project-meta-fields)
+           (format "projectsV2(first: 3, orderBy: {field: UPDATED_AT, direction: DESC}) {\n  nodes {\n%s\n  }\n}"
+                   forge-cp-github--project-meta-fields))))
+    (format "query ProjectMeta {\n  viewer {\n    %s\n  }\n}" project-block)))
+
+(defun forge-cp-github-parse-project-meta-response (json-string)
+  "Parse `ProjectMeta' GraphQL JSON-STRING into a metadata plist.
+Returns plist with `:ok', `:project-id', `:project-title', `:project-url',
+`:status-field-id', `:status-options', `:scope-error-p', and `:error'."
+  (condition-case err
+      (let* ((parsed (json-parse-string json-string
+                                        :object-type 'alist
+                                        :array-type 'list
+                                        :null-object nil
+                                        :false-object nil))
+             (data (alist-get 'data parsed))
+             (errors (alist-get 'errors parsed))
+             (scope-err
+              (cl-some
+               (lambda (e)
+                 (let ((etype (or (alist-get 'type e) ""))
+                       (msg (or (alist-get 'message e) "")))
+                   (or (string= etype "INSUFFICIENT_SCOPES")
+                       (string-match-p "read:project" msg))))
+               errors))
+             (viewer (and data (alist-get 'viewer data)))
+             (direct-project (and viewer (alist-get 'projectV2 viewer)))
+             (projects (and viewer (alist-get 'nodes (alist-get 'projectsV2 viewer))))
+             (project (or direct-project
+                          (forge-cp-github--select-project projects))))
+        (cond
+         (scope-err
+          (list :ok nil :scope-error-p t
+                :error "GitHub token missing read:project scope — run: gh auth refresh -s read:project"))
+         (project
+          (let* ((status-field (alist-get 'field project))
+                 (status-field-id (and status-field (alist-get 'id status-field)))
+                 (opts nil))
+            (when status-field
+              (dolist (opt (alist-get 'options status-field))
+                (let ((opt-name (alist-get 'name opt))
+                      (opt-id (alist-get 'id opt)))
+                  (when (and (stringp opt-name) (not (string-empty-p opt-name))
+                             (stringp opt-id) (not (string-empty-p opt-id)))
+                    (push (cons opt-name opt-id) opts)))))
+            (list :ok t
+                  :project-id (alist-get 'id project)
+                  :project-title (alist-get 'title project)
+                  :project-url (alist-get 'url project)
+                  :status-field-id status-field-id
+                  :status-options (nreverse opts)
+                  :scope-error-p nil
+                  :error nil)))
+         (errors
+          (list :ok nil :scope-error-p nil
+                :error (mapconcat (lambda (e) (or (alist-get 'message e) "GraphQL error"))
+                                  errors "; ")))
+         (t
+          (list :ok nil :scope-error-p nil
+                :error "No open personal GitHub Project v2 board found"))))
+    (error
+     (list :ok nil :scope-error-p nil
+           :error (format "Failed to parse project metadata JSON: %s"
+                          (error-message-string err))))))
+
+(defun forge-cp-github-fetch-project-meta-async (callback)
+  "Fetch lightweight Project v2 Status metadata asynchronously.
+Used on cold start (global capture before `*forge-control-plane*' opens).
+Invokes CALLBACK with `forge-cp-github-parse-project-meta-response' output."
+  (forge-cp-github--run-graphql-async
+   (forge-cp-github--build-project-meta-query forge-cp-github-project-number)
+   (lambda (res)
+     (let ((proc-err (plist-get res :error))
+           (stdout (string-trim (or (plist-get res :stdout) "")))
+           (stderr (string-trim (or (plist-get res :stderr) ""))))
+       (cond
+        (proc-err
+         (funcall callback (list :ok nil :scope-error-p nil :error proc-err)))
+        ((and (not (string-empty-p stdout))
+              (string-prefix-p "{" stdout))
+         (funcall callback (forge-cp-github-parse-project-meta-response stdout)))
+        (t
+         (funcall callback
+                  (list :ok nil
+                        :scope-error-p (and (string-match-p "read:project\\|INSUFFICIENT_SCOPES" stderr) t)
+                        :error (if (string-empty-p stderr)
+                                   (format "gh api graphql failed (exit %s)" (plist-get res :exit-code))
+                                 stderr)))))))))
+
+(defun forge-cp-github--normalize-labels (labels)
+  "Normalize LABELS into a deduplicated list of non-empty trimmed strings."
+  (let ((seen (make-hash-table :test 'equal))
+        (out nil))
+    (dolist (lbl labels)
+      (when (stringp lbl)
+        (let ((trimmed (string-trim lbl)))
+          (when (and (not (string-empty-p trimmed))
+                     (not (gethash trimmed seen)))
+            (puthash trimmed t seen)
+            (push trimmed out)))))
+    (nreverse out)))
+
+(defun forge-cp-github-build-issue-create-args (repo title &optional labels)
+  "Build `gh issue create' argument list for REPO, TITLE, and optional LABELS."
+  (append (list "issue" "create" "--repo" repo "--title" title "--body-file" "-")
+          (cl-loop for lbl in (forge-cp-github--normalize-labels labels)
+                   append (list "--label" lbl))))
+
+(defun forge-cp-github--label-not-found-error-p (err-str)
+  "Return non-nil when ERR-STR indicates a missing/unknown GitHub repo label."
+  (and (stringp err-str)
+       (let ((case-fold-search t))
+         (or (string-match-p "could not add label" err-str)
+             (and (string-match-p "label" err-str)
+                  (string-match-p "not found\\|does not exist" err-str))))))
+
+(defun forge-cp-github-parse-created-issue-url (output repo title body &optional labels)
   "Parse `gh issue create' OUTPUT URL into a `forge-cp-ticket', or nil."
   (when (and (stringp output)
              (string-match
@@ -1379,7 +1518,8 @@ Invokes CALLBACK with `(:ok BOOL :issues LIST :error STR)'."
            (num (string-to-number (match-string 2 output)))
            (url (match-string 0 output))
            (id (format "%s#%d" matched-repo num))
-           (chk (forge-cp-parse-markdown-checklist body)))
+           (chk (forge-cp-parse-markdown-checklist body))
+           (norm-labels (forge-cp-github--normalize-labels labels)))
       (forge-cp-ticket-create
        :id id
        :short-id (forge-cp-ticket-short-id-from-id id)
@@ -1390,29 +1530,57 @@ Invokes CALLBACK with `(:ok BOOL :issues LIST :error STR)'."
        :board-status "Open"
        :crs nil
        :body body
-       :labels nil
+       :labels norm-labels
        :checklist-done (car chk)
        :checklist-total (cdr chk)))))
 
-(defun forge-cp-github-create-issue-async (repo title body callback)
-  "Create a new GitHub issue in REPO with TITLE and BODY asynchronously.
-Invokes CALLBACK with `(OK-P TICKET-OR-ERROR)'."
+(defun forge-cp-github-create-issue-async (repo title body callback &optional labels)
+  "Create a new GitHub issue in REPO with TITLE, BODY, and optional LABELS.
+If LABELS causes `gh issue create' to fail because a label is not defined on
+REPO, automatically retries once without `--label' flags so composed issues are
+not lost.  Invokes CALLBACK with `(OK-P TICKET-OR-ERROR)'."
   (if (or (not (stringp repo)) (string-empty-p (string-trim repo))
           (not (stringp title)) (string-empty-p (string-trim title)))
       (funcall callback nil "Repository and issue title are required")
-    (let ((body-str (or body "")))
-      (forge-cp-github--run-gh-stdin-async
-       (list "issue" "create" "--repo" repo "--title" title "--body-file" "-")
-       body-str
-       (lambda (code out err)
-         (if (/= code 0)
-             (funcall callback nil
-                      (string-trim (if (string-empty-p err) out err)))
-           (if-let* ((tkt (forge-cp-github-parse-created-issue-url out repo title body-str)))
-               (funcall callback t tkt)
-             (funcall callback nil
-                      (format "Created issue but could not parse URL from gh output: %s"
-                              (string-trim out))))))))))
+    (let* ((body-str (or body ""))
+           (norm-labels (forge-cp-github--normalize-labels labels))
+           (run-create
+            (lambda (lbls allow-retry)
+              (forge-cp-github--run-gh-stdin-async
+               (forge-cp-github-build-issue-create-args repo title lbls)
+               body-str
+               (lambda (code out err)
+                 (let ((err-msg (string-trim (if (string-empty-p err) out err))))
+                   (cond
+                    ((and (/= code 0)
+                          allow-retry
+                          lbls
+                          (forge-cp-github--label-not-found-error-p err-msg))
+                     (message "forge-cp: label(s) %s not found on %s; creating issue without labels..."
+                              (string-join lbls ", ") repo)
+                     (forge-cp-github--run-gh-stdin-async
+                      (forge-cp-github-build-issue-create-args repo title nil)
+                      body-str
+                      (lambda (rc2 out2 err2)
+                        (if (/= rc2 0)
+                            (funcall callback nil
+                                     (string-trim (if (string-empty-p err2) out2 err2)))
+                          (if-let* ((tkt (forge-cp-github-parse-created-issue-url
+                                          out2 repo title body-str nil)))
+                              (funcall callback t tkt)
+                            (funcall callback nil
+                                     (format "Created issue but could not parse URL from gh output: %s"
+                                             (string-trim out2))))))))
+                    ((/= code 0)
+                     (funcall callback nil err-msg))
+                    (t
+                     (if-let* ((tkt (forge-cp-github-parse-created-issue-url
+                                     out repo title body-str lbls)))
+                         (funcall callback t tkt)
+                       (funcall callback nil
+                                (format "Created issue but could not parse URL from gh output: %s"
+                                        (string-trim out))))))))))))
+      (funcall run-create norm-labels t))))
 
 ;;;; Project v2 & Issue Write Mutations
 
