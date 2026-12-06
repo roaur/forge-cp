@@ -302,5 +302,46 @@
     (should (= (string-width (forge-cp-ui--format-action-pill cr-ci-fail)) 10))
     (should (= (string-width (forge-cp-ui--format-action-pill cr-ready)) 10))))
 
+(ert-deftest forge-cp-test-ui-hidden-ghostel-suppresses-badges ()
+  "Hidden (pane-closed) shell/agent buffers drop `[term]'/`[agent:...]' tags.
+A pure re-render cannot do this: the process stays alive while hidden, so
+`forge-cp-ui-find-ghostel-buffer' still finds it.  The hide path marks the
+buffer hidden and the badge helper skips it."
+  (let* ((shell-buf (generate-new-buffer " *probe-shell*"))
+         (agent-buf (generate-new-buffer " *probe-agent*"))
+         (wt (forge-cp-worktree-create :repo "roaur/app" :branch "gh-1/x"
+                                       :path "/tmp/wt/app"))
+         (cr (forge-cp-cr-create :forge 'github :ticket-id "roaur/app#1"
+                                 :repo "roaur/app" :number 1 :title "PR"
+                                 :status 'open :worktree wt)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'forge-cp-ui-find-ghostel-buffer)
+                   (lambda (_path _repo role)
+                     (pcase role
+                       ('shell shell-buf)
+                       ('agent agent-buf)))))
+          ;; Visible shell/agent -> both badges present.
+          (let ((tags (forge-cp-ui--format-worktree-tags cr)))
+            (should (string-match-p "\\[term\\]" tags))
+            (should (string-match-p "\\[agent:" tags)))
+          ;; Hide both -> badges disappear.
+          (with-current-buffer shell-buf
+            (setq-local forge-cp-ghostel-hidden t))
+          (with-current-buffer agent-buf
+            (setq-local forge-cp-ghostel-hidden t))
+          (let ((tags (forge-cp-ui--format-worktree-tags cr)))
+            (should-not (string-match-p "\\[term\\]" tags))
+            (should-not (string-match-p "\\[agent:" tags)))
+          ;; Show again -> badges return.
+          (with-current-buffer shell-buf
+            (setq-local forge-cp-ghostel-hidden nil))
+          (with-current-buffer agent-buf
+            (setq-local forge-cp-ghostel-hidden nil))
+          (let ((tags (forge-cp-ui--format-worktree-tags cr)))
+            (should (string-match-p "\\[term\\]" tags))
+            (should (string-match-p "\\[agent:" tags))))
+      (when (buffer-live-p shell-buf) (kill-buffer shell-buf))
+      (when (buffer-live-p agent-buf) (kill-buffer agent-buf)))))
+
 (provide 'forge-cp-ui-test)
 ;;; forge-cp-ui-test.el ends here

@@ -467,9 +467,14 @@ Defaults to `forge-cp-default-grouping'.")
                 (push (propertize (format "+%d" ahead) 'font-lock-face 'forge-cp-ci-pass) parts))
               (when (> behind 0)
                 (push (propertize (format "-%d" behind) 'font-lock-face 'forge-cp-ci-fail) parts))
-              (when (forge-cp-ui-find-ghostel-buffer wt-path (forge-cp-cr-repo cr) 'shell)
+              ;; Use the badge helper so a shell/agent whose right pane was
+              ;; explicitly toggled off drops its badge even though the buffer
+              ;; and process stay alive for the next toggle (a bare rerender
+              ;; would keep the badge).
+              (when (forge-cp-ui--ghostel-badge-buffer
+                     wt-path (forge-cp-cr-repo cr) 'shell)
                 (push (propertize "[term]" 'font-lock-face 'forge-cp-term-badge) parts))
-              (when-let* ((agent-buf (forge-cp-ui-find-ghostel-buffer
+              (when-let* ((agent-buf (forge-cp-ui--ghostel-badge-buffer
                                       wt-path (forge-cp-cr-repo cr) 'agent)))
                 (push (forge-cp-ui--format-agent-badge agent-buf) parts))
               (when-let* ((agy-info (forge-cp-agy-state-status-for-path wt-path))

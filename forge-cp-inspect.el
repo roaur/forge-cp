@@ -1180,7 +1180,7 @@ When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
     ("o"   "Open Story / PR / comment in browser"           forge-cp-inspect-browse)
     ("TAB" "Fold/unfold Inspector section"                  magit-section-toggle)
     ("gr"  "Reload details from GitHub (Emacs: `g')"       forge-cp-inspect-reload)
-    ("q"   "Close Inspector pane"                           quit-window)]])
+    ("q"   "Close Inspector pane"                           forge-cp-pane-quit)]])
 
 (defvar forge-cp-inspect-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1205,7 +1205,7 @@ When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
     (define-key map (kbd "[[")  #'forge-cp-inspect-prev-section)
     (define-key map (kbd "g")   #'forge-cp-inspect-reload)
     (define-key map (kbd "?")   #'forge-cp-inspect-dispatch)
-    (define-key map (kbd "q")   #'quit-window)
+    (define-key map (kbd "q")   #'forge-cp-pane-quit)
     map)
   "Keymap for `forge-cp-inspect-mode'.")
 
@@ -1238,7 +1238,7 @@ When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
       (kbd "[[")  #'forge-cp-inspect-prev-section
       (kbd "gr")  #'forge-cp-inspect-reload
       (kbd "?")   #'forge-cp-inspect-dispatch
-      (kbd "q")   #'quit-window))
+      (kbd "q")   #'forge-cp-pane-quit))
   (when (fboundp 'evil-set-command-property)
     (dolist (cmd '(forge-cp-inspect-next-section forge-cp-inspect-prev-section))
       (evil-set-command-property cmd :keep-visual t)
