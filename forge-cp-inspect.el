@@ -30,6 +30,7 @@
 (defvar evil-snipe-disabled-modes)
 
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
+(declare-function evil-set-command-property "evil-common" (command &rest properties))
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-snipe-local-mode "evil-snipe" (&optional arg))
 (declare-function evil-snipe-override-local-mode "evil-snipe" (&optional arg))
@@ -193,9 +194,13 @@ attaches interactive checklist text properties to non-fenced task items."
            (in-fence
             (insert pad "  " (propertize line 'font-lock-face 'font-lock-constant-face) "\n"))
            ((string-match "\\`\\(#+\\)[[:space:]]+\\(.+\\)\\'" line)
-            (insert pad
-                    (propertize (match-string 2 line) 'font-lock-face 'forge-cp-ticket-id)
-                    "\n"))
+            (let ((level (length (match-string 1 line)))
+                  (line-start (point)))
+              (insert pad
+                      (propertize (match-string 2 line) 'font-lock-face 'forge-cp-ticket-id)
+                      "\n")
+              (put-text-property line-start (1- (point))
+                                 'forge-cp-md-heading-level level)))
            ((string-match
              "\\`\\([[:space:]]*\\)[-*+][[:space:]]+\\[\\([ xX]\\)\\]\\(?:[[:space:]]+\\(.*\\)\\|\\'\\)\\'"
              line)
@@ -772,6 +777,125 @@ attaches interactive checklist text properties to non-fenced task items."
      ((magit-current-section)
       (magit-section-toggle (magit-current-section))))))
 
+(defun forge-cp-inspect--next-md-heading (start limit &optional max-level)
+  "Return position of next visible Markdown heading in [START, LIMIT).
+When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
+  (save-excursion
+    (goto-char start)
+    (let ((found nil))
+      (while (and (not found) (< (point) limit))
+        (let ((lvl (get-text-property (point) 'forge-cp-md-heading-level)))
+          (if (and lvl
+                   (or (null max-level) (<= lvl max-level))
+                   (not (get-char-property (point) 'invisible)))
+              (progn
+                (skip-chars-forward " \t")
+                (setq found (point)))
+            (goto-char (or (next-single-property-change
+                            (point) 'forge-cp-md-heading-level nil limit)
+                           limit)))))
+      found)))
+
+(defun forge-cp-inspect--prev-md-heading (start limit &optional max-level)
+  "Return position of previous visible Markdown heading in [LIMIT, START).
+Searches backward from START down to LIMIT.
+When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
+  (save-excursion
+    (goto-char start)
+    (let ((found nil))
+      (while (and (not found) (> (point) limit))
+        (let* ((prev (or (previous-single-property-change
+                          (point) 'forge-cp-md-heading-level nil limit)
+                         limit))
+               (lvl (get-text-property prev 'forge-cp-md-heading-level)))
+          (goto-char prev)
+          (when (and lvl
+                     (or (null max-level) (<= lvl max-level))
+                     (not (get-char-property (point) 'invisible)))
+            (beginning-of-line)
+            (skip-chars-forward " \t")
+            (setq found (point)))))
+      found)))
+
+(defun forge-cp-inspect--step-next-section ()
+  "Move forward one heading or sibling section in `*forge-cp-inspect*'."
+  (when-let* ((cur (magit-current-section)))
+    (let* ((on-heading-p (or (not (oref cur parent))
+                             (= (line-beginning-position) (oref cur start))))
+           (sec-end (oref cur end))
+           (cur-lvl (and (not on-heading-p)
+                         (or (get-text-property (line-beginning-position)
+                                                'forge-cp-md-heading-level)
+                             (when-let* ((prev-pos
+                                          (forge-cp-inspect--prev-md-heading
+                                           (line-beginning-position) (oref cur start))))
+                               (get-text-property prev-pos 'forge-cp-md-heading-level)))))
+           (md-next (and (not on-heading-p)
+                         (null (oref cur children))
+                         (< (line-end-position) sec-end)
+                         (forge-cp-inspect--next-md-heading
+                          (1+ (line-end-position)) sec-end cur-lvl))))
+      (cond
+       (md-next
+        (goto-char md-next)
+        t)
+       ((when-let* ((next-sec (forge-cp-ui--next-sibling-target)))
+          (magit-section-goto next-sec)
+          t))))))
+
+(defun forge-cp-inspect--step-prev-section ()
+  "Move backward one heading or sibling section in `*forge-cp-inspect*'."
+  (when-let* ((cur (magit-current-section)))
+    (let* ((on-heading-p (or (not (oref cur parent))
+                             (= (line-beginning-position) (oref cur start))))
+           (cur-lvl (and (not on-heading-p)
+                         (get-text-property (line-beginning-position)
+                                            'forge-cp-md-heading-level)))
+           (md-prev (and (not on-heading-p)
+                         (null (oref cur children))
+                         (forge-cp-inspect--prev-md-heading
+                          (line-beginning-position) (oref cur start) cur-lvl))))
+      (cond
+       (md-prev
+        (goto-char md-prev)
+        t)
+       ((and (not on-heading-p) (oref cur parent))
+        (magit-section-goto cur)
+        t)
+       ((when-let* ((prev-sec (forge-cp-ui--prev-sibling-target)))
+          (magit-section-goto prev-sec)
+          t))))))
+
+(defun forge-cp-inspect-next-section (&optional count)
+  "Skip forward COUNT sections or Markdown headings at the same level (`]]')."
+  (interactive "p")
+  (let ((n (or count 1)))
+    (if (< n 0)
+        (forge-cp-inspect-prev-section (- n))
+      (let ((origin (point))
+            (moved nil))
+        (dotimes (_ n)
+          (when (forge-cp-inspect--step-next-section)
+            (setq moved t)))
+        (unless moved
+          (goto-char origin)
+          (message "forge-cp: no next section"))))))
+
+(defun forge-cp-inspect-prev-section (&optional count)
+  "Skip backward COUNT sections or Markdown headings at the same level (`[[')."
+  (interactive "p")
+  (let ((n (or count 1)))
+    (if (< n 0)
+        (forge-cp-inspect-next-section (- n))
+      (let ((origin (point))
+            (moved nil))
+        (dotimes (_ n)
+          (when (forge-cp-inspect--step-prev-section)
+            (setq moved t)))
+        (unless moved
+          (goto-char origin)
+          (message "forge-cp: no previous section"))))))
+
 (defun forge-cp-inspect-reload ()
   "Force-reload Inspector details from GitHub."
   (interactive)
@@ -1049,6 +1173,8 @@ attaches interactive checklist text properties to non-fenced task items."
     ("X"   "Close or reopen Story GitHub issue"             forge-cp-inspect-toggle-issue-state)
     ("A"   "Dispatch Story / PR to Antigravity"             forge-cp-ui-send-to-antigravity)]
    ["Inspector & Navigation"
+    ("]]"  "Skip forward to next section/heading at same level"    forge-cp-inspect-next-section)
+    ("[["  "Skip backward to previous section/heading at same level" forge-cp-inspect-prev-section)
     ("I"   "Toggle follow-cursor preview mode"              forge-cp-inspect-toggle-follow)
     ("o"   "Open Story / PR / comment in browser"           forge-cp-inspect-browse)
     ("TAB" "Fold/unfold Inspector section"                  magit-section-toggle)
@@ -1074,6 +1200,8 @@ attaches interactive checklist text properties to non-fenced task items."
     (define-key map (kbd "R")   #'forge-cp-inspect-review)
     (define-key map (kbd "o")   #'forge-cp-inspect-browse)
     (define-key map (kbd "I")   #'forge-cp-inspect-toggle-follow)
+    (define-key map (kbd "]]")  #'forge-cp-inspect-next-section)
+    (define-key map (kbd "[[")  #'forge-cp-inspect-prev-section)
     (define-key map (kbd "g")   #'forge-cp-inspect-reload)
     (define-key map (kbd "?")   #'forge-cp-inspect-dispatch)
     (define-key map (kbd "q")   #'quit-window)
@@ -1105,9 +1233,15 @@ attaches interactive checklist text properties to non-fenced task items."
       (kbd "R")   #'forge-cp-inspect-review
       (kbd "o")   #'forge-cp-inspect-browse
       (kbd "I")   #'forge-cp-inspect-toggle-follow
+      (kbd "]]")  #'forge-cp-inspect-next-section
+      (kbd "[[")  #'forge-cp-inspect-prev-section
       (kbd "gr")  #'forge-cp-inspect-reload
       (kbd "?")   #'forge-cp-inspect-dispatch
-      (kbd "q")   #'quit-window)))
+      (kbd "q")   #'quit-window))
+  (when (fboundp 'evil-set-command-property)
+    (dolist (cmd '(forge-cp-inspect-next-section forge-cp-inspect-prev-section))
+      (evil-set-command-property cmd :keep-visual t)
+      (evil-set-command-property cmd :jump t))))
 
 (with-eval-after-load 'evil
   (forge-cp-inspect--setup-evil-bindings))

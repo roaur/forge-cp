@@ -46,6 +46,7 @@
 (declare-function centaur-tabs-mode-on-p "centaur-tabs" ())
 (declare-function centaur-tabs-local-mode "centaur-tabs" (&optional arg))
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
+(declare-function evil-set-command-property "evil-common" (command &rest properties))
 (declare-function evil-set-initial-state "evil-core" (mode state))
 (declare-function evil-snipe-local-mode "evil-snipe" (&optional arg))
 (declare-function evil-snipe-override-local-mode "evil-snipe" (&optional arg))
@@ -2750,6 +2751,77 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
        magit-root-section))
     (nreverse sections)))
 
+(defun forge-cp-ui--next-sibling-target ()
+  "Return the next visible sibling section (or ancestor's next sibling).
+When point is in the root/header area, returns the first visible
+top-level section after point.  Never descends into child sections."
+  (when-let* ((cur (magit-current-section)))
+    (if (not (oref cur parent))
+        (let ((pos (point)))
+          (cl-find-if (lambda (c)
+                        (and (> (oref c start) pos)
+                             (not (get-char-property (oref c start) 'invisible))))
+                      (oref cur children)))
+      (let ((sec cur)
+            (next nil))
+        (while (and sec (oref sec parent) (not next))
+          (setq next (car (magit-section-siblings sec 'next)))
+          (unless next
+            (setq sec (oref sec parent))))
+        next))))
+
+(defun forge-cp-ui--prev-sibling-target ()
+  "Return the previous visible sibling section (or enclosing parent).
+When point is in the trailing root area, returns the last visible
+top-level section before point."
+  (when-let* ((cur (magit-current-section)))
+    (if (not (oref cur parent))
+        (let ((pos (point)))
+          (car (last (cl-remove-if-not
+                      (lambda (c)
+                        (and (< (oref c start) pos)
+                             (not (get-char-property (oref c start) 'invisible))))
+                      (oref cur children)))))
+      (or (car (magit-section-siblings cur 'prev))
+          (and (> (line-beginning-position) (oref cur start))
+               cur)
+          (let ((parent (oref cur parent)))
+            (and parent (oref parent parent) parent))))))
+
+(defun forge-cp-ui-next-section (&optional count)
+  "Move forward COUNT sections at the same level (`]]')."
+  (interactive "p")
+  (let ((n (or count 1)))
+    (if (< n 0)
+        (forge-cp-ui-prev-section (- n))
+      (let ((origin (point))
+            (target nil))
+        (dotimes (_ n)
+          (when-let* ((next (forge-cp-ui--next-sibling-target)))
+            (setq target next)
+            (goto-char (oref next start))))
+        (if target
+            (magit-section-goto target)
+          (goto-char origin)
+          (message "forge-cp: no next section"))))))
+
+(defun forge-cp-ui-prev-section (&optional count)
+  "Move backward COUNT sections at the same level (`[[')."
+  (interactive "p")
+  (let ((n (or count 1)))
+    (if (< n 0)
+        (forge-cp-ui-next-section (- n))
+      (let ((origin (point))
+            (target nil))
+        (dotimes (_ n)
+          (when-let* ((prev (forge-cp-ui--prev-sibling-target)))
+            (setq target prev)
+            (goto-char (oref prev start))))
+        (if target
+            (magit-section-goto target)
+          (goto-char origin)
+          (message "forge-cp: no previous section"))))))
+
 (defun forge-cp-ui-next-story ()
   "Move point to the next Story heading (`gj')."
   (interactive)
@@ -3151,6 +3223,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("gd"  "Jump to file, worktree directory, or repo base (Emacs: M-.)"  forge-cp-ui-goto-definition)
     ("gj"  "Jump to next Story heading (Emacs: M-n)"                      forge-cp-ui-next-story)
     ("gk"  "Jump to previous Story heading (Emacs: M-p)"                  forge-cp-ui-prev-story)
+    ("]]"  "Skip forward to next item at same level"                      forge-cp-ui-next-section)
+    ("[["  "Skip backward to previous item at same level"                 forge-cp-ui-prev-section)
     ("!"   "Jump to next item needing attention (agents first)"           forge-cp-ui-next-attention)
     ("]!"  "Jump forward to next attention item (buffer order)"           forge-cp-ui-next-attention-item)
     ("[!"  "Jump backward to previous attention item (buffer order)"      forge-cp-ui-prev-attention-item)
@@ -3209,6 +3283,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "M-.")       #'forge-cp-ui-goto-definition)
     (define-key map (kbd "M-n")       #'forge-cp-ui-next-story)
     (define-key map (kbd "M-p")       #'forge-cp-ui-prev-story)
+    (define-key map (kbd "]]")        #'forge-cp-ui-next-section)
+    (define-key map (kbd "[[")        #'forge-cp-ui-prev-section)
     (define-key map (kbd "m")         #'forge-cp-ui-open-magit)
     (define-key map (kbd "d")         #'forge-cp-ui-diff-branch)
     (define-key map (kbd "v")         #'forge-cp-ui-visit-file-or-visual)
@@ -3272,6 +3348,8 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "gd")        #'forge-cp-ui-goto-definition
       (kbd "gj")        #'forge-cp-ui-next-story
       (kbd "gk")        #'forge-cp-ui-prev-story
+      (kbd "]]")        #'forge-cp-ui-next-section
+      (kbd "[[")        #'forge-cp-ui-prev-section
       (kbd "m")         #'forge-cp-ui-open-magit
       (kbd "d")         #'forge-cp-ui-diff-branch
       (kbd "v")         #'forge-cp-ui-visit-file-or-visual
@@ -3308,7 +3386,11 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "o")         #'forge-cp-ui-browse
       (kbd "gr")        #'forge-cp-ui-refresh
       (kbd "?")         #'forge-cp-dispatch
-      (kbd "q")         #'forge-cp-ui-quit)))
+      (kbd "q")         #'forge-cp-ui-quit))
+  (when (fboundp 'evil-set-command-property)
+    (dolist (cmd '(forge-cp-ui-next-section forge-cp-ui-prev-section))
+      (evil-set-command-property cmd :keep-visual t)
+      (evil-set-command-property cmd :jump t))))
 
 (with-eval-after-load 'evil
   (forge-cp-ui--setup-evil-bindings))
