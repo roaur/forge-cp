@@ -11,13 +11,15 @@ Modules are listed in strict topological dependency order (flat in repo root):
 | `forge-cp-core.el` | Core Model | — | `cl-lib`, `iso8601`, `seq`, `subr-x` | `defcustom` options, `cl-defstruct` models (`forge-cp-ticket`, `forge-cp-cr`, `forge-cp-worktree`), pure ticket/branch/checklist/timestamp helpers, pure ticket/PR/worktree joiner (`forge-cp-build-tickets`) |
 | `forge-cp-git.el` | Local Git Adapter | `forge-cp-core` | `cl-lib`, `subr-x` | Non-blocking `make-process` runner, git worktree/status/remote porcelain parsers, repo discovery, worktree creation |
 | `forge-cp-github.el` | GitHub Adapter | `forge-cp-core` | `cl-lib`, `subr-x` | `gh` CLI async runner, `ControlPlaneSync` GraphQL query & normalization, Tier-2 PR/Actions log fetchers, Project v2 & issue/PR write mutations |
-| `forge-cp-ui.el` | Board UI | `forge-cp-core`, `forge-cp-git`, `forge-cp-github` | `ansi-color`, `cl-lib`, `compile`, `eieio`, `magit-section`, `subr-x`, `transient` | `*forge-control-plane*` `magit-section` rendering, faces, KPI pills & filters, right split & `ghostel` splits, Antigravity state polling, `*`/`u`/`U` Todo marks, Project v2 triage, Transient help, keymaps |
-| `forge-cp-inspect.el` | Inspector & Compose | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-ui` | `cl-lib`, `eieio`, `magit-section`, `subr-x`, `transient` | `*forge-cp-inspect*` right-pane Story/PR views, follow-cursor mode (`I`), `*forge-cp-compose*` Markdown buffer, PR reviews/replies, in-place body/label/state/checklist triage |
+| `forge-cp-pane.el` | Pane & Ghostel | `forge-cp-core`, `forge-cp-git` | `cl-lib`, `subr-x` | Reusable ~50% right split manager (`forge-cp--display-in-right-pane`), 3-layer per-worktree `ghostel` shell/agent lifecycle, agent activity/waiting status radar |
+| `forge-cp-compose.el` | Compose Buffer | `forge-cp-core`, `forge-cp-pane` | `subr-x` | Reusable Magit-style `*forge-cp-compose*` Markdown minor mode (`C-c C-c` / `C-c C-k`), right-pane and `'global` bottom-split window restoration |
+| `forge-cp-ui.el` | Board UI | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-pane` | `ansi-color`, `cl-lib`, `compile`, `eieio`, `magit-section`, `subr-x`, `transient` | `*forge-control-plane*` `magit-section` rendering, faces, KPI pills & filters, Antigravity state polling, `*`/`u`/`U` Todo marks, Project v2 triage, Transient help, keymaps |
+| `forge-cp-inspect.el` | Inspector | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-pane`, `forge-cp-compose`, `forge-cp-ui` | `cl-lib`, `eieio`, `magit-section`, `subr-x`, `transient` | `*forge-cp-inspect*` right-pane Story/PR views, follow-cursor mode (`I`), PR reviews/replies, in-place body/label/state/checklist triage |
 | `forge-cp-agy.el` | Agent Dispatch | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-ui`, `forge-cp-inspect` | `cl-lib`, `subr-x`, `transient`, `url-util` | WSL/Windows path mapping, prompt assembly, sidecar spool transport, dispatch Transient menu, `*`/`A` batch fleet kickoff, cross-repo issue picker & quick-create |
-| `forge-cp-capture.el` | Contextual Capture | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-ui`, `forge-cp-inspect` | `cl-lib`, `eieio`, `magit-section`, `subr-x` | Global contextual issue capture (`SPC g n` / `n`), `hl-todo` detection & `TODO(#N):` rewrite, Magit hunk/log/region extractors, cold-start Project v2 auto-add |
+| `forge-cp-capture.el` | Contextual Capture | `forge-cp-core`, `forge-cp-git`, `forge-cp-github`, `forge-cp-compose`, `forge-cp-ui` | `cl-lib`, `eieio`, `magit-section`, `subr-x` | Global contextual issue capture (`SPC g n` / `n`), `hl-todo` detection & `TODO(#N):` rewrite, Magit hunk/log/region extractors, cold-start Project v2 auto-add |
 | `forge-cp-doom.el` | Doom Ergonomics | `forge-cp-core`, `forge-cp-ui` | `cl-lib`, `subr-x` | Feature-guarded modeline attention radar, Doom dashboard widget, Marginalia annotator & Embark issue action map, per-Story `persp-mode` workspace jump (`W`) |
-| `forge-cp.el` | Entry & Orchestrator | All 8 `forge-cp-*` modules | `cl-lib`, `subr-x` | Raw sync cache (`forge-cp--cache`), concurrent git+GitHub refresh & backfill, 3-trigger sync (focus, 60s timer, manual), `forge-control-plane`, `forge-cp-reload`, UI/Doom callback wiring |
-| `test/forge-cp-test.el` | ERT Manifest | `forge-cp-{core,git,github,ui,inspect,agy,capture,doom}-test` | — | Thin suite loader requiring all 8 per-module ERT test files |
+| `forge-cp.el` | Entry & Orchestrator | All 10 `forge-cp-*` modules | `cl-lib`, `subr-x` | Raw sync cache (`forge-cp--cache`), concurrent git+GitHub refresh & backfill, 3-trigger sync (focus, 60s timer, manual), `forge-control-plane`, `forge-cp-reload`, UI/Doom callback wiring |
+| `test/forge-cp-test.el` | ERT Manifest | `forge-cp-{core,git,github,pane,compose,ui,inspect,agy,capture,doom}-test` | — | Thin suite loader requiring all 10 per-module ERT test files |
 | `contrib/antigravity/` | Desktop Companion | — | Python stdlib | `bridge.py` (`agy-queue/*.req.json` → Antigravity Connect LS), `forge-cp-agy-hook.py` (`PreInvocation`/`Stop` → `agy/*.json`), `hooks.json.example`, `sidecar.json.example` |
 
 ### Per-Module ERT Test Map
@@ -29,10 +31,12 @@ Each production module has a standalone ERT suite under `test/` (runnable indivi
 | `forge-cp-core.el` (+ sync cache) | `test/forge-cp-core-test.el` | Remote URL parsing, ticket ID extraction, branch formatting, pure joiner, checklists, timestamps, `forge-cp--update-cache-from-sync` (`forge-cp-test-cache-preserves-github-state-on-error`) |
 | `forge-cp-git.el` | `test/forge-cp-git-test.el` | Git worktree, status, diffstat, and commit porcelain parsers |
 | `forge-cp-github.el` | `test/forge-cp-github-test.el` | GraphQL normalization, partial scope errors, backfill cache, Tier-2 PR parsers, open issues, issue creation, Project v2 payloads |
+| `forge-cp-pane.el` | `test/forge-cp-pane-test.el` | Right-pane discovery/display, `ghostel` shell/agent role separation, agent status radar, focus waiting-clear, `on-start` callback |
+| `forge-cp-compose.el` | `test/forge-cp-compose-test.el` | `*forge-cp-compose*` submit/cancel, empty-body guard, right-pane vs `'global` window restoration, `forge-cp-inspect--open-compose` alias |
 | `forge-cp-ui.el` (+ workspace lifecycle) | `test/forge-cp-ui-test.el` | `magit-section` rendering, fold/cursor preservation, KPI pills & composable filters, Evil navigation, Project v2 triage, Antigravity hooks, dedicated workspace open/quit |
-| `forge-cp-inspect.el` | `test/forge-cp-inspect-test.el` | Right-pane Story/PR Inspector rendering, follow-cursor mode, Markdown compose, checklist toggling, issue triage |
+| `forge-cp-inspect.el` | `test/forge-cp-inspect-test.el` | Right-pane Story/PR Inspector rendering, follow-cursor mode, Todo KPI slice + follow integration, checklist toggling, issue triage |
 | `forge-cp-agy.el` | `test/forge-cp-agy-test.el` | Antigravity path/project resolution, prompt builder, spool dispatch, worktree scoping, auto-transition, batch fleet |
-| `forge-cp-capture.el` | `test/forge-cp-capture-test.el` | Contextual capture (code, region, Magit hunk, compilation), `hl-todo` annotation, cold-start auto-add, Todo KPI slice |
+| `forge-cp-capture.el` | `test/forge-cp-capture-test.el` | Contextual capture (code, region, Magit hunk, compilation), `hl-todo` annotation, cold-start auto-add (standalone without `forge-cp-inspect`) |
 | `forge-cp-doom.el` | `test/forge-cp-doom-test.el` | Modeline attention radar, Doom dashboard widget, Marginalia/Embark issue picker, Story workspace jump (`W`) |
 
 ## 2. "Where to Make Changes" Routing Table
@@ -44,12 +48,13 @@ Jump directly to `;;;; Section Heading` anchors instead of scanning whole files:
 | `defcustom` options, structs, checklist/timestamp helpers, pure joiner | `forge-cp-core.el` | `;;;; Customization`, `;;;; Data Structures`, `;;;; Pure Helpers`, `;;;; Pure Joiner` |
 | Local git/worktree discovery, porcelain parsing, worktree creation | `forge-cp-git.el` | `;;;; Non-Blocking Process Runner`, `;;;; Pure Git Output Parsers`, `;;;; Base Repository Discovery`, `;;;; Base Repo Index & Worktree Creation` |
 | GraphQL sync query, Tier-2 PR fetches, Actions logs, issue/Project v2 writes | `forge-cp-github.el` | `;;;; GraphQL Query`, `;;;; JSON Normalization Helpers`, `;;;; Public Async API`, `;;;; GitHub Actions Run / Job Log Fetcher`, `;;;; Tier-2 Lazy Detail Parsers & Fetchers`, `;;;; User-Initiated Review & Comment Mutations`, `;;;; Cross-Repo Open Issues & Issue Creation`, `;;;; Project v2 & Issue Write Mutations` |
+| Ghostel terminal/agent splits & right-pane management | `forge-cp-pane.el` | `;;;; 3-Layer Per-Worktree Ghostel Integration`, `;;;; Hidden-Until-Needed Reusable Right Split` |
+| Reusable `*forge-cp-compose*` Markdown compose buffer | `forge-cp-compose.el` | `;;;; Magit-Style Markdown Compose Mode` |
 | Board faces, KPI pills, composable filters, repo grouping, rendering | `forge-cp-ui.el` | `;;;; Faces`, `;;;; Formatting & Section Rendering`, `;;;; Tier-2 Lazy CR Details Cache & Fetcher`, `;;;; Section Rendering` |
-| Ghostel terminal/agent splits & right-pane management | `forge-cp-ui.el` | `;;;; 3-Layer Per-Worktree Ghostel Integration`, `;;;; Hidden-Until-Needed Reusable Right Split` |
 | Antigravity hook-state polling & `[agy:...]` badges | `forge-cp-ui.el`, `forge-cp.el` | `forge-cp-ui.el`: `;;;; Antigravity Desktop Hook State Reader`; `forge-cp.el`: `;;;; Three-Trigger Sync Wiring (Focus, Visibility Timer, Manual)` |
 | Project v2 status transitions & adding off-board issues (`s`, `P`) | `forge-cp-ui.el` | `;;;; Project v2 Status Transitions & Issue Triage` |
 | Board keymaps, Evil bindings, Todo marks (`*`/`u`/`U`), Transient help | `forge-cp-ui.el` | `;;;; Interactive Commands`, `;;;; Todo Row Marking (* / u / U)`, `;;;; Transient Help Menu`, `;;;; Major Mode & Keymaps` |
-| Right-pane Inspector rendering, follow-mode (`I`), Compose, PR reviews, issue triage | `forge-cp-inspect.el` | `;;;; Rendering Story & PR Inspector Views`, `;;;; Opening & Follow-Cursor Mode`, `;;;; Magit-Style Markdown Compose Mode`, `;;;; In-Place Issue Triage & Interactive Checklists`, `;;;; Inspector Major Mode & Keymaps` |
+| Right-pane Inspector rendering, follow-mode (`I`), PR reviews, issue triage | `forge-cp-inspect.el` | `;;;; Rendering Story & PR Inspector Views`, `;;;; Opening & Follow-Cursor Mode`, `;;;; Mutation Follow-Up & Compose Callers`, `;;;; In-Place Issue Triage & Interactive Checklists`, `;;;; Inspector Major Mode & Keymaps` |
 | Antigravity dispatch menu, prompt assembly, spool, batch fleet, cross-repo picker | `forge-cp-agy.el` | `;;;; Path & Antigravity Project Resolution`, `;;;; Model & Prompt Assembly (Agent-Agnostic Brief + Antigravity Formatting)`, `;;;; Sidecar Spool Transport`, `;;;; Dispatch Execution Pipeline`, `;;;; Dispatch Transient Menu`, `;;;; Batch / Parallel Fleet Kickoff`, `;;;; Quick-Create Issue & Cross-Repo Issue Picker` |
 | Global contextual capture (`SPC g n` / `n`) & `hl-todo` annotation | `forge-cp-capture.el` | `;;;; `hl-todo' Detection & Annotation`, `;;;; Contextual Extractors (Magit Hunk, Compilation/CI Log, Region, Code)`, `;;;; Markdown Formatting`, `;;;; Cold-Start Project v2 Auto-Add & Submission`, `;;;; Interactive Entry Points` |
 | Doom modeline radar, dashboard widget, Marginalia/Embark, Story workspace (`W`) | `forge-cp-doom.el` | `;;;; Global Modeline Attention Radar`, `;;;; Doom Dashboard Integration`, `;;;; Vertico + Marginalia + Embark Issue Picker Integration`, `;;;; Embark Action Map for Issue Pickers`, `;;;; Per-Story Workspace Jump (W)` |
@@ -58,6 +63,13 @@ Jump directly to `;;;; Section Heading` anchors instead of scanning whole files:
 ## 3. Callback & Hook Wiring Table
 
 `forge-cp-ui.el` and `forge-cp-doom.el` avoid circular `require`s via `defvar *-fn` hooks bound at load time (or overridden with `cl-letf`/`let` in tests).
+
+### `forge-cp-pane-*-fn` (declared in `forge-cp-pane.el`)
+
+| Variable | Bound By (Load Time) | Target / Default Behavior | Purpose |
+|---|---|---|---|
+| `forge-cp-pane-rerender-fn` | `forge-cp-ui.el` | `forge-cp-ui--rerender-cached` | Re-render `*forge-control-plane*` on Ghostel badge/toggle updates |
+| `forge-cp-pane-on-agent-start-fn` | `forge-cp-ui.el` | `forge-cp-ui-maybe-auto-transition-ticket` | Auto-transition `Todo` Story when a fresh agent session starts |
 
 ### `forge-cp-ui-*-fn` (all 23 declared in `forge-cp-ui.el`)
 
