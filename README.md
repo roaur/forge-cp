@@ -5,7 +5,7 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 ## Features
 
 - **Repo-First Unified Board (`Repo → Issue → Worktrees`)**: Joins GitHub Projects v2 items, open PRs, CI check status, and local git worktrees into a foldable `magit-section` view (toggle between `Repo` and `Story` grouping with `S`, filter by repo with `R`).
-- **KPI Filters & Lazy Tier-2 Details**: Filter by `attention`, `ci-fail`, `ready`, `active`, or `todo` (Backlog) via clickable header pills or `/`; unfold any CR with `TAB` to lazily inspect changed files and commits.
+- **KPI Filters & Lazy Tier-2 Details**: Composable filtering by `attention`, `ci-fail`, `ready`, `active`, `todo`, and repository via the `/` Transient filter menu, 1-press board shortcuts (`1`–`5`, `R`, `0`/`\`), or clickable header pills (zero-count clutter stays hidden); unfold any CR with `TAB` to lazily inspect changed files and commits.
 - **Global Contextual Issue Capture (`SPC g n` / `n`)**: Capture bugs, features, and problems from any Doom buffer (code, active region, `hl-todo` comment, Magit diff hunk, or compilation/CI log) with pre-filled `file:line`, git branch/SHA, and snippet; auto-adds to Project v2 (`Backlog`/`Todo`) without forcing dispatch and optionally annotates `hl-todo` comments (`TODO:` → `TODO(#N):`).
 - **Right-Pane Inspector (`*forge-cp-inspect*`) & Follow-Mode (`I`)**: Inspect issue/PR descriptions, toggle Markdown task checklists (`RET` / `x`), review unresolved PR threads with diff hunks, jump to `file:line`, and post comments/reviews (`c`/`r`/`R`).
 - **In-Place Project v2 Triage**: Transition Story status (`s`), add off-board issues to Project v2 (`P`), edit issue body (`e`) or labels (`L`), and close/reopen issues (`X`).
@@ -200,12 +200,13 @@ Canonical copies of the Antigravity Desktop lifecycle hook and sidecar bridge li
 | `w` / `m` / `d` / `v` | New worktree / Magit status / diff vs merge-base / visit changed file |
 | `t` / `a` | Toggle per-worktree `ghostel` shell / coding agent (`C-u a` restarts) |
 | `l` / `!` / `o` | View GitHub Actions log / jump to next attention item / open in browser |
-| `/` / `R` / `S` / `f` | Filter KPI slice / filter repo / toggle `Repo` vs `Story` grouping / toggle Todo |
-| `gr` / `?` / `q` | Force refresh / Transient help menu / leave `forge-cp` workspace |
+| `/` / `1`–`5` / `0` / `\` | Open composable Filter menu / toggle Attention, CI, Ready, Active, Todo / clear all filters |
+| `R` / `S` / `f` | Filter repo / toggle `Repo` vs `Story` grouping / toggle Todo |
+| `gr` / `?` / `q` | Force refresh / detailed Transient help menu / leave `forge-cp` workspace |
 
 ### `*forge-cp-inspect*` & `*forge-cp-compose*`
 
-- **Inspector**: `RET` visit `file:line`, `r` reply to thread, `c` comment, `x` toggle resolve/checkbox, `R` submit PR review, `s`/`e`/`L`/`X` triage issue, `A` dispatch to Antigravity, `I` toggle follow-mode, `gr` reload, `q` close.
+- **Inspector**: `RET` visit `file:line`, `r` reply to thread, `c` comment, `x` toggle resolve/checkbox, `R` submit PR review, `s`/`e`/`L`/`X` triage issue, `A` dispatch to Antigravity, `I` toggle follow-mode, `?` detailed help menu, `gr` reload, `q` close.
 - **Compose**: `C-c C-c` submit, `C-c C-k` cancel and restore previous buffer/window.
 
 ---
