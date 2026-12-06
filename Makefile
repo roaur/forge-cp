@@ -17,6 +17,7 @@ SRCS := forge-cp-core.el \
         forge-cp-agy.el \
         forge-cp-capture.el \
         forge-cp-doom.el \
+        forge-cp-commands.el \
         forge-cp.el
 
 .PHONY: test compile clean
