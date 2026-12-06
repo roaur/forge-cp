@@ -30,6 +30,8 @@
   '((plan      :slash "/plan"     :label "Plan first (/plan)")
     (grill     :slash "/grill-me" :label "Interview first (/grill-me)")
     (boost     :slash "/boost"    :label "Deep plan & verify (/boost)")
+    (goal      :slash "/goal"     :label "Autonomous fleet (/goal)")
+    (refine    :slash nil         :label "Refine / Spec (read-only)")
     (implement :slash nil         :label "Implement directly")
     (context   :slash nil         :label "Context only"))
   "Supported dispatch workflow modes and their Antigravity slash prefixes.")
@@ -38,8 +40,14 @@
   "+ Create new issue..."
   "Sentinel candidate label at top of the cross-repo issue picker.")
 
+(defconst forge-cp-batch-report-buffer-name "*forge-cp-batch-report*"
+  "Name of the batch fleet dispatch report buffer.")
+
 (defvar forge-cp-agy--session nil
   "Active dispatch session plist driving `forge-cp-agy-dispatch-menu'.")
+
+(defvar forge-cp-agy--batch-session nil
+  "Active batch dispatch plist driving `forge-cp-agy-batch-dispatch-menu'.")
 
 (defvar forge-cp-agy-dispatch-fn nil
   "Optional override `(fn payload callback)' for testing or alternate backends.")
@@ -196,7 +204,8 @@ Returns plist `(:project-id ID :project-name NAME :fallback-p BOOL :note STR)'."
 (defun forge-cp-agy-build-prompt (ticket &rest args)
   "Build the Antigravity dispatch prompt for `forge-cp-ticket' TICKET.
 Supported keyword ARGS:
-  `:mode'           Symbol: `plan', `grill', `boost', `implement', or `context'.
+  `:mode'           Symbol: `plan', `grill', `boost', `goal', `refine',
+                    `implement', or `context'.
   `:worktree-path'  WSL path to dedicated git worktree, or nil.
   `:base-repo-path' WSL path to base git clone, or nil.
   `:branch'         Target git branch name, or nil.
@@ -228,6 +237,11 @@ Supported keyword ARGS:
             ('boost
              (format "%s Thoroughly plan, implement, and verify GitHub issue %s: %s"
                      slash id title))
+            ('goal
+             (format "%s Autonomously plan, implement, and verify GitHub issue %s: %s"
+                     slash id title))
+            ('refine
+             (format "Refine & specify GitHub issue %s: %s" id title))
             ('implement
              (format "Implement GitHub issue %s: %s" id title))
             (_
@@ -243,28 +257,41 @@ Supported keyword ARGS:
     (push "" lines)
     ;; Workspace & git instructions
     (push "## Workspace & Git Instructions" lines)
-    (if wt-path
-        (progn
-          (push (format "- **Worktree (Windows):** `%s`" win-wt) lines)
-          (push (format "- **Worktree (WSL):** `%s`" wt-path) lines)
-          (when (and (stringp branch) (not (string-empty-p branch)))
-            (push (format "- **Branch:** `%s`" branch) lines))
-          (push (format "- Work **exclusively** inside this git worktree directory%s."
-                        (if win-base
-                            (format " — do **not** modify the base clone at `%s`" win-base)
-                          ""))
-                lines)
-          (pcase mode
-            ('context
-             (push "- Wait for my instructions before making edits." lines))
-            (_
-             (push "- Keep all edits local in this worktree (run relevant tests when implementing, and do **not** push or open a PR unless I ask) so I can review changes in `forge-cp`."
-                   lines))))
+    (cond
+     ((eq mode 'refine)
+      (when win-base
+        (push (format "- **Repository (Windows):** `%s`" win-base) lines)
+        (push (format "- **Repository (WSL):** `%s`" base-path) lines))
+      (push "- Run a **read-only refinement pass** — do **not** modify repository files, create commits, or open a PR."
+            lines)
+      (push (format "- Inspect the codebase, identify affected files and acceptance criteria, and post a structured spec + Markdown checklist (`- [ ] ...`) + open questions as a comment on `%s` (`gh issue comment`)."
+                    id)
+            lines))
+     (wt-path
+      (push (format "- **Worktree (Windows):** `%s`" win-wt) lines)
+      (push (format "- **Worktree (WSL):** `%s`" wt-path) lines)
+      (when (and (stringp branch) (not (string-empty-p branch)))
+        (push (format "- **Branch:** `%s`" branch) lines))
+      (push (format "- Work **exclusively** inside this git worktree directory%s."
+                    (if win-base
+                        (format " — do **not** modify the base clone at `%s`" win-base)
+                      ""))
+            lines)
+      (pcase mode
+        ('context
+         (push "- Wait for my instructions before making edits." lines))
+        ('goal
+         (push "- Autonomous fleet run: implement end-to-end inside this isolated worktree, run the relevant test suite to verify, and keep all commits local (do **not** push or open a PR unless I ask) so I can review in `forge-cp`."
+               lines))
+        (_
+         (push "- Keep all edits local in this worktree (run relevant tests when implementing, and do **not** push or open a PR unless I ask) so I can review changes in `forge-cp`."
+               lines))))
+     (t
       (when win-base
         (push (format "- **Repository (Windows):** `%s`" win-base) lines)
         (push (format "- **Repository (WSL):** `%s`" base-path) lines))
       (push "- No dedicated worktree was created yet; focus on analysis/planning first and do not modify files or push until confirmed."
-            lines))
+            lines)))
     (push "" lines)
     ;; Description
     (push "## Description" lines)
@@ -502,9 +529,11 @@ overrides `(forge-cp-agy--cached-worktrees)' for deterministic testing."
 
 ;;;; Dispatch Execution Pipeline
 
-(defun forge-cp-agy--execute-dispatch (session &optional custom-prompt)
+(defun forge-cp-agy--execute-dispatch (session &optional custom-prompt on-done batch-p)
   "Execute worktree setup, issue detail fetch, and sidecar dispatch for SESSION.
-When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
+When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating.
+Optional ON-DONE is invoked as `(funcall on-done OK-P RESULT-PLIST)'.
+When BATCH-P is non-nil, suppresses per-item full refreshes and echo spam."
   (let* ((ticket (plist-get session :ticket))
          (repo (or (plist-get session :repo) (forge-cp-ticket-repo ticket)))
          (issue-repo (or (forge-cp-ticket-repo ticket) repo))
@@ -519,6 +548,9 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
          (model-id (forge-cp-agy-model-id-for-label model-label))
          (include-comments (and (not custom-prompt)
                                 (plist-get session :include-comments)))
+         (auto-transition (if (plist-member session :auto-transition)
+                              (plist-get session :auto-transition)
+                            t))
          (proj-info (plist-get session :project-info))
          (project-id (plist-get proj-info :project-id))
          (fallback-note (plist-get proj-info :note))
@@ -534,10 +566,11 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
          (fetched-details nil)
          (sent nil)
          (failed nil))
-    (let ((hb (forge-cp-agy--bridge-status)))
-      (when (and (null forge-cp-agy-dispatch-fn)
-                 (or (null hb) (not (plist-get hb :alive))))
-        (message "forge-cp: warning — `forge-cp-bridge' heartbeat not seen yet; dispatching anyway...")))
+    (unless batch-p
+      (let ((hb (forge-cp-agy--bridge-status)))
+        (when (and (null forge-cp-agy-dispatch-fn)
+                   (or (null hb) (not (plist-get hb :alive))))
+          (message "forge-cp: warning — `forge-cp-bridge' heartbeat not seen yet; dispatching anyway..."))))
     (cl-labels
         ((maybe-send ()
            (when (and (not sent) (not failed) wt-done details-done)
@@ -564,28 +597,48 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
                                    :repo repo
                                    :issue-id (forge-cp-ticket-id ticket)
                                    :tags '("forge-cp"))))
-               (message "forge-cp: sending %s to Antigravity (%s)..."
-                        (forge-cp-ticket-short-id ticket) model-label)
+               (unless batch-p
+                 (message "forge-cp: sending %s to Antigravity (%s)..."
+                          (forge-cp-ticket-short-id ticket) model-label))
                (forge-cp-agy-enqueue-request
                 payload
                 (lambda (ok res-or-err)
                   (if (not ok)
-                      (message "forge-cp: Antigravity dispatch failed: %s" res-or-err)
+                      (progn
+                        (unless batch-p
+                          (message "forge-cp: Antigravity dispatch failed: %s" res-or-err))
+                        (when (functionp on-done)
+                          (funcall on-done nil
+                                   (list :ticket ticket
+                                         :worktree resolved-wt
+                                         :branch (when resolved-wt branch)
+                                         :error res-or-err))))
                     (let ((cid (plist-get res-or-err :conversation-id)))
-                      (message "forge-cp: started Antigravity [%s] for %s (%s)%s"
-                               model-label
-                               (forge-cp-ticket-short-id ticket)
-                               (if (and cid (not (string-empty-p cid)))
-                                   (truncate-string-to-width cid 8 nil nil nil)
-                                 "ok")
-                               (if fallback-note (concat " — " fallback-note) ""))
-                      (forge-cp-ui-poll-antigravity-states)
-                      (unless (forge-cp-ui-maybe-auto-transition-ticket ticket)
-                        (when (functionp forge-cp-ui-refresh-fn)
-                          (funcall forge-cp-ui-refresh-fn t)))))))))))
+                      (unless batch-p
+                        (message "forge-cp: started Antigravity [%s] for %s (%s)%s"
+                                 model-label
+                                 (forge-cp-ticket-short-id ticket)
+                                 (if (and cid (not (string-empty-p cid)))
+                                     (truncate-string-to-width cid 8 nil nil nil)
+                                   "ok")
+                                 (if fallback-note (concat " — " fallback-note) ""))
+                        (forge-cp-ui-poll-antigravity-states))
+                      (let ((transitioned (and auto-transition
+                                               (forge-cp-ui-maybe-auto-transition-ticket ticket))))
+                        (unless (or batch-p transitioned)
+                          (when (functionp forge-cp-ui-refresh-fn)
+                            (funcall forge-cp-ui-refresh-fn t))))
+                      (when (functionp on-done)
+                        (funcall on-done t
+                                 (list :ticket ticket
+                                       :conversation-id cid
+                                       :worktree resolved-wt
+                                       :branch (when resolved-wt branch)
+                                       :note fallback-note)))))))))))
       ;; 1. Optionally create managed worktree.
       (when need-wt-create
-        (message "forge-cp: creating worktree %s in %s..." branch repo)
+        (unless batch-p
+          (message "forge-cp: creating worktree %s in %s..." branch repo))
         (let ((wt-fn (or forge-cp-agy-create-worktree-fn
                          #'forge-cp-git-create-worktree-async)))
           (funcall
@@ -594,7 +647,12 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
              (if (not ok)
                  (progn
                    (setq failed t)
-                   (message "forge-cp: worktree creation failed: %s" path-or-err))
+                   (unless batch-p
+                     (message "forge-cp: worktree creation failed: %s" path-or-err))
+                   (when (functionp on-done)
+                     (funcall on-done nil
+                              (list :ticket ticket
+                                    :error (format "Worktree creation failed: %s" path-or-err)))))
                (setq resolved-wt path-or-err
                      wt-done t)
                (when (functionp forge-cp-ui-add-worktree-fn)
@@ -836,6 +894,320 @@ When CUSTOM-PROMPT is non-nil, sends it verbatim instead of regenerating."
   (setq forge-cp-agy--session (forge-cp-agy--build-session ticket cr))
   (forge-cp-agy-dispatch-menu))
 
+(defun forge-cp-agy-refine-ticket (ticket)
+  "Open Antigravity dispatch pre-configured for read-only `refine' on TICKET."
+  (let ((session (forge-cp-agy--build-session ticket nil)))
+    (setq session (plist-put session :mode 'refine)
+          session (plist-put session :use-worktree nil)
+          session (plist-put session :auto-transition nil))
+    (setq forge-cp-agy--session session)
+    (forge-cp-agy-dispatch-menu)))
+
+;;;; Batch / Parallel Fleet Kickoff
+
+(defun forge-cp-agy--build-batch-session (tickets)
+  "Build initial batch dispatch plist for marked Todo TICKETS."
+  (list :tickets tickets
+        :mode 'goal
+        :model-label (or forge-cp-antigravity-default-model
+                         (caar forge-cp-antigravity-models)
+                         "Neon (High)")
+        :use-worktree t
+        :include-comments t
+        :auto-transition t))
+
+(defun forge-cp-agy--batch-header-description ()
+  "Render dynamic header summary for `forge-cp-agy-batch-dispatch-menu'."
+  (let* ((s forge-cp-agy--batch-session)
+         (tickets (plist-get s :tickets))
+         (preview (mapconcat (lambda (tkt) (or (forge-cp-ticket-short-id tkt) "?"))
+                             (seq-take tickets 5)
+                             ", "))
+         (more (when (> (length tickets) 5)
+                 (format " (+%d more)" (- (length tickets) 5)))))
+    (concat
+     (propertize (format " Parallel Fleet Dispatch (%d Todo stories)\n" (length tickets))
+                 'face 'forge-cp-header-title)
+     (format "  Stories: %s%s\n"
+             (propertize preview 'face 'forge-cp-ticket-id)
+             (or more ""))
+     (format "  Target:  %s"
+             (if (plist-get s :use-worktree)
+                 (propertize "Parallel isolated worktrees per story" 'face 'forge-cp-ci-pass)
+               (propertize "Read-only / base repo (no worktrees)" 'face 'forge-cp-header-meta))))))
+
+(defun forge-cp-agy--batch-mode-desc ()
+  "Dynamic label for the Batch Mode suffix."
+  (let* ((mode (plist-get forge-cp-agy--batch-session :mode))
+         (label (plist-get (forge-cp-agy--mode-plist mode) :label)))
+    (format "Mode: %s" (propertize (or label "goal") 'face 'forge-cp-ticket-status-active))))
+
+(defun forge-cp-agy--batch-model-desc ()
+  "Dynamic label for the Batch Model suffix."
+  (let ((label (or (plist-get forge-cp-agy--batch-session :model-label) "Neon (High)")))
+    (format "Model: %s" (propertize label 'face 'forge-cp-ticket-status-active))))
+
+(defun forge-cp-agy--batch-wt-desc ()
+  "Dynamic label for the Batch Worktrees toggle suffix."
+  (format "Isolated worktrees: %s"
+          (if (plist-get forge-cp-agy--batch-session :use-worktree)
+              (propertize "ON" 'face 'forge-cp-ci-pass)
+            (propertize "OFF (read-only)" 'face 'forge-cp-header-meta))))
+
+(defun forge-cp-agy--batch-comments-desc ()
+  "Dynamic label for the Batch Comments toggle suffix."
+  (format "Include comments: %s"
+          (if (plist-get forge-cp-agy--batch-session :include-comments)
+              (propertize "ON" 'face 'forge-cp-ci-pass)
+            (propertize "OFF" 'face 'forge-cp-header-meta))))
+
+(defun forge-cp-agy--batch-transition-desc ()
+  "Dynamic label for the Batch Auto-transition toggle suffix."
+  (format "Move Todo → In Progress: %s"
+          (if (plist-get forge-cp-agy--batch-session :auto-transition)
+              (propertize "ON" 'face 'forge-cp-ci-pass)
+            (propertize "OFF" 'face 'forge-cp-header-meta))))
+
+(defun forge-cp-agy-batch-set-preset (mode use-wt auto-transition)
+  "Apply preset MODE, USE-WT, and AUTO-TRANSITION to `forge-cp-agy--batch-session'."
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session :mode mode))
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session :use-worktree use-wt))
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session :auto-transition auto-transition)))
+
+(defun forge-cp-agy-batch-preset-refine ()
+  "Configure batch fleet for parallel Refine / Spec (read-only, no worktrees)."
+  (interactive)
+  (forge-cp-agy-batch-set-preset 'refine nil nil))
+
+(defun forge-cp-agy-batch-preset-goal ()
+  "Configure batch fleet for parallel `/goal' in isolated worktrees."
+  (interactive)
+  (forge-cp-agy-batch-set-preset 'goal t t))
+
+(defun forge-cp-agy-batch-preset-boost ()
+  "Configure batch fleet for parallel `/boost' in isolated worktrees."
+  (interactive)
+  (forge-cp-agy-batch-set-preset 'boost t t))
+
+(defun forge-cp-agy-batch-preset-plan ()
+  "Configure batch fleet for parallel `/plan' in isolated worktrees."
+  (interactive)
+  (forge-cp-agy-batch-set-preset 'plan t t))
+
+(defun forge-cp-agy-batch-pick-mode ()
+  "Pick workflow mode for the current batch dispatch."
+  (interactive)
+  (let* ((choices (mapcar (lambda (spec)
+                            (cons (plist-get (cdr spec) :label) (car spec)))
+                          forge-cp-agy-mode-specs))
+         (picked (completing-read "Batch dispatch mode: " (mapcar #'car choices) nil t))
+         (sym (cdr (assoc picked choices))))
+    (when sym
+      (setq forge-cp-agy--batch-session
+            (plist-put forge-cp-agy--batch-session :mode sym)))))
+
+(defun forge-cp-agy-batch-pick-model ()
+  "Pick Antigravity model & thinking effort for the current batch dispatch."
+  (interactive)
+  (let* ((labels (mapcar #'car forge-cp-antigravity-models))
+         (cur (plist-get forge-cp-agy--batch-session :model-label))
+         (picked (completing-read "Batch model & effort: " labels nil nil nil nil cur)))
+    (unless (string-empty-p (string-trim picked))
+      (setq forge-cp-agy--batch-session
+            (plist-put forge-cp-agy--batch-session :model-label (string-trim picked))))))
+
+(defun forge-cp-agy-batch-toggle-worktree ()
+  "Toggle isolated worktree creation for batch dispatch."
+  (interactive)
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session
+                   :use-worktree
+                   (not (plist-get forge-cp-agy--batch-session :use-worktree)))))
+
+(defun forge-cp-agy-batch-toggle-comments ()
+  "Toggle including GitHub issue comments in batch prompts."
+  (interactive)
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session
+                   :include-comments
+                   (not (plist-get forge-cp-agy--batch-session :include-comments)))))
+
+(defun forge-cp-agy-batch-toggle-transition ()
+  "Toggle moving dispatched Todo items to In Progress."
+  (interactive)
+  (setq forge-cp-agy--batch-session
+        (plist-put forge-cp-agy--batch-session
+                   :auto-transition
+                   (not (plist-get forge-cp-agy--batch-session :auto-transition)))))
+
+(defun forge-cp-agy--render-batch-report (mode model-label results)
+  "Populate `*forge-cp-batch-report*' with RESULTS for MODE and MODEL-LABEL."
+  (let* ((buf (get-buffer-create forge-cp-batch-report-buffer-name))
+         (total (length results))
+         (ok-count (cl-count-if (lambda (r) (plist-get r :ok)) results))
+         (fail-count (- total ok-count)))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize " Fleet Dispatch Report\n" 'face 'forge-cp-header-title))
+        (insert (propertize
+                 (format "  Mode: %s  |  Model: %s  |  Succeeded: %d/%d  |  Failed: %d\n\n"
+                         mode model-label ok-count total fail-count)
+                 'face 'forge-cp-header-meta))
+        (dolist (res results)
+          (let* ((ok (plist-get res :ok))
+                 (tkt (plist-get res :ticket))
+                 (id (or (and tkt (forge-cp-ticket-id tkt)) "issue"))
+                 (title (or (and tkt (forge-cp-ticket-title tkt)) ""))
+                 (cid (plist-get res :conversation-id))
+                 (wt (plist-get res :worktree))
+                 (err (plist-get res :error))
+                 (badge (if ok
+                            (propertize "✓ OK  " 'face 'forge-cp-ci-pass)
+                          (propertize "✗ FAIL" 'face 'forge-cp-ci-fail))))
+            (insert "  " badge "  "
+                    (propertize (format "%-24s" id) 'face 'forge-cp-ticket-id)
+                    "  " title "\n")
+            (when (and cid (not (string-empty-p cid)))
+              (insert "          "
+                      (propertize (format "Conversation: %s" cid) 'face 'forge-cp-header-meta)
+                      "\n"))
+            (when (and wt (not (string-empty-p wt)))
+              (insert "          "
+                      (propertize (format "Worktree:     %s" wt) 'face 'forge-cp-branch)
+                      "\n"))
+            (when (and err (not (string-empty-p err)))
+              (insert "          "
+                      (propertize (format "Error:        %s" err) 'face 'forge-cp-error)
+                      "\n")))))
+      (special-mode)
+      (goto-char (point-min)))
+    buf))
+
+(defun forge-cp-agy--execute-batch-dispatch (batch-session &optional on-complete)
+  "Fan out parallel Antigravity dispatches for all tickets in BATCH-SESSION.
+Reports per-item success/failure cleanly without aborting sibling items.
+Optional ON-COMPLETE receives `(:ok-count N :fail-count M :results LIST)'."
+  (let* ((tickets (plist-get batch-session :tickets))
+         (mode (or (plist-get batch-session :mode) 'goal))
+         (model-label (or (plist-get batch-session :model-label)
+                          forge-cp-antigravity-default-model
+                          "Neon (High)"))
+         (use-wt (plist-get batch-session :use-worktree))
+         (include-comments (plist-get batch-session :include-comments))
+         (auto-transition (plist-get batch-session :auto-transition))
+         (total (length tickets))
+         (remaining total)
+         (results (make-vector total nil))
+         (used-branches (make-hash-table :test 'equal)))
+    (when (= total 0)
+      (user-error "No marked Todo stories to dispatch"))
+    (let ((hb (forge-cp-agy--bridge-status)))
+      (when (and (null forge-cp-agy-dispatch-fn)
+                 (or (null hb) (not (plist-get hb :alive))))
+        (message "forge-cp: warning — `forge-cp-bridge' heartbeat not seen yet; fanning out %d dispatches..."
+                 total)))
+    (message "forge-cp: fanning out %d parallel [%s] dispatches (%s)..."
+             total mode model-label)
+    (cl-dotimes (idx total)
+      (let* ((tkt (nth idx tickets))
+             (session (forge-cp-agy--build-session tkt nil))
+             (repo (plist-get session :repo))
+             (base-path (plist-get session :base-repo-path))
+             (slug (plist-get session :branch-slug))
+             (candidate-br (forge-cp-format-branch-for-ticket tkt repo slug))
+             (br-key (cons repo candidate-br)))
+        ;; Ensure isolated worktree branch slugs never collide across batch items.
+        (when (and use-wt (not (plist-get session :existing-worktree-path)))
+          (when (gethash br-key used-branches)
+            (setq slug (format "%s-%d" slug (1+ idx))
+                  session (plist-put session :branch-slug slug)
+                  candidate-br (forge-cp-format-branch-for-ticket tkt repo slug)
+                  br-key (cons repo candidate-br)))
+          (puthash br-key t used-branches))
+        (setq session (plist-put session :mode mode)
+              session (plist-put session :model-label model-label)
+              session (plist-put session :use-worktree use-wt)
+              session (plist-put session :include-comments include-comments)
+              session (plist-put session :auto-transition auto-transition))
+        (cl-flet ((record-item (ok res)
+                    (aset results idx (plist-put (copy-sequence res) :ok ok))
+                    (setq remaining (1- remaining))
+                    (when (= remaining 0)
+                      (let* ((res-list (append results nil))
+                             (ok-items (cl-remove-if-not (lambda (r) (plist-get r :ok)) res-list))
+                             (ok-ids (delq nil (mapcar (lambda (r)
+                                                         (when-let* ((it (plist-get r :ticket)))
+                                                           (forge-cp-ticket-id it)))
+                                                       ok-items)))
+                             (ok-n (length ok-items))
+                             (fail-n (- total ok-n))
+                             (report-buf (forge-cp-agy--render-batch-report
+                                          mode model-label res-list)))
+                        (when ok-ids
+                          (forge-cp-ui-clear-marks ok-ids))
+                        (forge-cp-ui-poll-antigravity-states)
+                        (when (functionp forge-cp-ui-refresh-fn)
+                          (funcall forge-cp-ui-refresh-fn t))
+                        (when (or (eq forge-cp-batch-report-display 'always)
+                                  (and (eq forge-cp-batch-report-display 'on-failure)
+                                       (> fail-n 0)))
+                          (when (buffer-live-p report-buf)
+                            (forge-cp--display-in-right-pane report-buf)))
+                        (message "forge-cp: fleet dispatch complete — %d/%d succeeded%s"
+                                 ok-n total
+                                 (if (> fail-n 0)
+                                     (format ", %d failed (see %s)"
+                                             fail-n forge-cp-batch-report-buffer-name)
+                                   ""))
+                        (when (functionp on-complete)
+                          (funcall on-complete
+                                   (list :ok-count ok-n
+                                         :fail-count fail-n
+                                         :results res-list)))))))
+          (if (and use-wt (not base-path))
+              (record-item nil (list :ticket tkt
+                                     :error (format "No local clone found for %s"
+                                                    (or repo "this repository"))))
+            (forge-cp-agy--execute-dispatch session nil #'record-item t)))))))
+
+(defun forge-cp-agy-batch-menu-send ()
+  "Execute parallel batch dispatch for `forge-cp-agy--batch-session'."
+  (interactive)
+  (unless forge-cp-agy--batch-session
+    (user-error "No active batch dispatch session"))
+  (forge-cp-agy--execute-batch-dispatch (copy-sequence forge-cp-agy--batch-session)))
+
+(transient-define-prefix forge-cp-agy-batch-dispatch-menu ()
+  "Configure and fan out parallel Antigravity sessions for marked Todo stories."
+  :refresh-suffixes t
+  [:description forge-cp-agy--batch-header-description
+   ["Presets"
+    ("r" "Refine / Spec (read-only)"             forge-cp-agy-batch-preset-refine   :transient t)
+    ("g" "Autonomous fleet (/goal + worktrees)"  forge-cp-agy-batch-preset-goal     :transient t)
+    ("b" "Deep plan & verify (/boost + wt)"      forge-cp-agy-batch-preset-boost    :transient t)
+    ("p" "Plan fleet (/plan + worktrees)"        forge-cp-agy-batch-preset-plan     :transient t)]
+   ["Configuration"
+    ("m" forge-cp-agy-batch-pick-mode          :description forge-cp-agy--batch-mode-desc       :transient t)
+    ("M" forge-cp-agy-batch-pick-model         :description forge-cp-agy--batch-model-desc      :transient t)
+    ("w" forge-cp-agy-batch-toggle-worktree    :description forge-cp-agy--batch-wt-desc         :transient t)
+    ("C" forge-cp-agy-batch-toggle-comments    :description forge-cp-agy--batch-comments-desc   :transient t)
+    ("T" forge-cp-agy-batch-toggle-transition  :description forge-cp-agy--batch-transition-desc :transient t)]
+   ["Actions"
+    ("RET" "Launch parallel fleet"               forge-cp-agy-batch-menu-send)
+    ("s"   "Launch parallel fleet"               forge-cp-agy-batch-menu-send)
+    ("q"   "Cancel"                              transient-quit-one)]])
+
+(defun forge-cp-agy-open-batch-dispatch-menu (tickets)
+  "Populate batch dispatch session for TICKETS and open batch Transient."
+  (unless tickets
+    (user-error "Mark one or more Todo stories with `*' first"))
+  (setq forge-cp-agy--batch-session (forge-cp-agy--build-batch-session tickets))
+  (forge-cp-agy-batch-dispatch-menu))
+
 ;;;; Quick-Create Issue & Cross-Repo Issue Picker
 
 (defun forge-cp-agy--format-issue-candidate (ticket)
@@ -914,52 +1286,68 @@ On creation, opens `forge-cp-agy-dispatch-menu' for the new issue."
              (message "forge-cp: failed to fetch open issues: %s"
                       (or (plist-get res :error) "unknown error"))
            (let* ((issues (plist-get res :issues))
-                  (by-label (make-hash-table :test 'equal))
-                  (issue-labels nil))
-             (dolist (tkt issues)
-               (let ((lbl (forge-cp-agy--format-issue-candidate tkt)))
-                 (puthash lbl tkt by-label)
-                 (push lbl issue-labels)))
-             (let* ((ordered (cons forge-cp-agy--create-new-label
-                                   (nreverse issue-labels)))
-                    (picked (forge-cp-agy--completing-read-ordered
-                             (format "Issue (%d open) or create: " (length issues))
-                             ordered)))
-               (cond
-                ((equal picked forge-cp-agy--create-new-label)
-                 (forge-cp-agy--quick-create-issue gh-repos default-repo))
-                ((gethash picked by-label)
-                 (forge-cp-agy--open-dispatch-menu (gethash picked by-label) nil)))))))))))
+                  (prompt (format "Issue (%d open) or create: " (length issues))))
+             (if (functionp forge-cp-ui-read-issue-fn)
+                 (let ((sel (funcall forge-cp-ui-read-issue-fn
+                                     prompt issues :allow-create t)))
+                   (pcase (car sel)
+                     (:create (forge-cp-agy--quick-create-issue gh-repos default-repo))
+                     (:ticket (forge-cp-agy--open-dispatch-menu (cdr sel) nil))))
+               (let ((by-label (make-hash-table :test 'equal))
+                     (issue-labels nil))
+                 (dolist (tkt issues)
+                   (let ((lbl (forge-cp-agy--format-issue-candidate tkt)))
+                     (puthash lbl tkt by-label)
+                     (push lbl issue-labels)))
+                 (let* ((ordered (cons forge-cp-agy--create-new-label
+                                       (nreverse issue-labels)))
+                        (picked (forge-cp-agy--completing-read-ordered
+                                 prompt ordered)))
+                   (cond
+                    ((equal picked forge-cp-agy--create-new-label)
+                     (forge-cp-agy--quick-create-issue gh-repos default-repo))
+                    ((gethash picked by-label)
+                     (forge-cp-agy--open-dispatch-menu (gethash picked by-label) nil)))))))))))))
 
 ;;;###autoload
 (defun forge-cp-agy-dispatch-at-point (&optional force-picker)
   "Send the Story/Issue at point to Antigravity Desktop.
+When Todo Stories are marked (`*') in `*forge-control-plane*' and FORCE-PICKER
+is nil, opens `forge-cp-agy-batch-dispatch-menu'.
 Works from both `*forge-control-plane*' and `*forge-cp-inspect*'.
 Falls back to `forge-cp-agy-pick-and-dispatch' when not on a linked issue or
 when called with prefix arg FORCE-PICKER (`C-u A')."
   (interactive "P")
-  (if force-picker
-      (forge-cp-agy-pick-and-dispatch)
-    (let ((tkt nil)
-          (cr nil))
-      (cond
-       ((derived-mode-p 'forge-cp-inspect-mode)
-        (pcase forge-cp-inspect--target-kind
-          ('ticket (setq tkt forge-cp-inspect--target))
-          ('cr (setq cr forge-cp-inspect--target
-                     tkt forge-cp-inspect--parent-ticket))))
-       ((derived-mode-p 'forge-control-plane-mode)
-        (setq cr (forge-cp-ui--cr-at-point)
-              tkt (forge-cp-ui--ticket-at-point))))
-      (if (and tkt
-               (forge-cp-ticket-repo tkt)
-               (integerp (forge-cp-ticket-number tkt))
-               (not (equal (forge-cp-ticket-id tkt) "UNLINKED")))
-          (forge-cp-agy--open-dispatch-menu tkt cr)
-        (forge-cp-agy-pick-and-dispatch)))))
+  (let ((marked (and (not force-picker)
+                     (derived-mode-p 'forge-control-plane-mode)
+                     (forge-cp-ui-marked-tickets))))
+    (cond
+     (marked
+      (forge-cp-agy-open-batch-dispatch-menu marked))
+     (force-picker
+      (forge-cp-agy-pick-and-dispatch))
+     (t
+      (let ((tkt nil)
+            (cr nil))
+        (cond
+         ((derived-mode-p 'forge-cp-inspect-mode)
+          (pcase forge-cp-inspect--target-kind
+            ('ticket (setq tkt forge-cp-inspect--target))
+            ('cr (setq cr forge-cp-inspect--target
+                       tkt forge-cp-inspect--parent-ticket))))
+         ((derived-mode-p 'forge-control-plane-mode)
+          (setq cr (forge-cp-ui--cr-at-point)
+                tkt (forge-cp-ui--ticket-at-point))))
+        (if (and tkt
+                 (forge-cp-ticket-repo tkt)
+                 (integerp (forge-cp-ticket-number tkt))
+                 (not (equal (forge-cp-ticket-id tkt) "UNLINKED")))
+            (forge-cp-agy--open-dispatch-menu tkt cr)
+          (forge-cp-agy-pick-and-dispatch)))))))
 
 ;; Register UI callbacks
 (setq forge-cp-ui-agy-dispatch-fn #'forge-cp-agy-dispatch-at-point
+      forge-cp-ui-agy-batch-dispatch-fn #'forge-cp-agy-open-batch-dispatch-menu
       forge-cp-ui-agy-pick-fn #'forge-cp-agy-pick-and-dispatch)
 
 (provide 'forge-cp-agy)
