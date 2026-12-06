@@ -35,6 +35,7 @@
 (declare-function evil-snipe-local-mode "evil-snipe" (&optional arg))
 (declare-function evil-snipe-override-local-mode "evil-snipe" (&optional arg))
 (declare-function vi-tilde-fringe-mode "vi-tilde-fringe" (&optional arg))
+(declare-function forge-cp-ui-send-to-antigravity "forge-cp-commands" (&optional force-picker))
 
 ;;;; Constants & State
 
@@ -1271,10 +1272,8 @@ When MAX-LEVEL is non-nil, require heading level <= MAX-LEVEL."
              (fboundp 'vi-tilde-fringe-mode))
     (vi-tilde-fringe-mode -1)))
 
-;; Register UI & triage callbacks
-(setq forge-cp-ui-inspect-fn #'forge-cp-inspect-at-point
-      forge-cp-ui-toggle-follow-fn #'forge-cp-inspect-toggle-follow
-      forge-cp-triage-cached-detail-fn #'forge-cp-inspect--cached-ticket-details)
+;; Register triage callback
+(setq forge-cp-triage-cached-detail-fn #'forge-cp-inspect--cached-ticket-details)
 
 (add-hook 'forge-cp-triage-after-mutation-hook #'forge-cp-inspect--on-triage-mutation)
 

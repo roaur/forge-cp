@@ -58,6 +58,8 @@
 (declare-function forge-cp-inspect--show-target "forge-cp-inspect" (kind target parent-ticket select-pane-p))
 (declare-function forge-cp-agy--open-dispatch-menu "forge-cp-agy" (ticket &optional cr))
 (declare-function forge-cp-agy-refine-ticket "forge-cp-agy" (ticket))
+(declare-function forge-cp-ui-next-attention "forge-cp-commands" ())
+(declare-function forge-cp-ui-new-worktree "forge-cp-commands" ())
 
 ;;;; Callback Hooks for Cross-Module Access
 
@@ -923,8 +925,7 @@ In vanilla Emacs without `persp-mode', opens the worktree directory in Dired."
 
 ;;;; Register UI Callbacks
 
-(setq forge-cp-ui-open-workspace-fn #'forge-cp-doom-open-worktree-workspace
-      forge-cp-ui-read-issue-fn #'forge-cp-doom-read-issue)
+(setq forge-cp-ui-read-issue-fn #'forge-cp-doom-read-issue)
 
 (provide 'forge-cp-doom)
 ;;; forge-cp-doom.el ends here
