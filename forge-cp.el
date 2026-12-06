@@ -21,6 +21,8 @@
 (require 'forge-cp-github)
 (require 'forge-cp-pane)
 (require 'forge-cp-compose)
+(require 'forge-cp-agy-state)
+(require 'forge-cp-triage)
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
 (require 'forge-cp-agy)
@@ -378,7 +380,7 @@ Never starts overlapping refresh cycles."
 (defun forge-cp--on-agy-poll-timer ()
   "Poll Antigravity Desktop hook state files while buffer is visible."
   (when (forge-cp--buffer-visible-p)
-    (forge-cp-ui-poll-antigravity-states)))
+    (forge-cp-agy-state-poll)))
 
 (defun forge-cp--ensure-triggers ()
   "Install focus hooks and periodic visibility-gated poll timers."
@@ -455,6 +457,8 @@ Never starts overlapping refresh cycles."
                    "forge-cp-github"
                    "forge-cp-pane"
                    "forge-cp-compose"
+                   "forge-cp-agy-state"
+                   "forge-cp-triage"
                    "forge-cp-ui"
                    "forge-cp-inspect"
                    "forge-cp-agy"
@@ -510,7 +514,7 @@ was performed."
       (when (and used-workspace (fboundp '+workspace/display))
         (+workspace/display))
       (forge-cp--ensure-triggers)
-      (setq forge-cp-ui--agy-states (forge-cp-ui-read-antigravity-states))
+      (setq forge-cp-agy-state--states (forge-cp-agy-state-read))
       (forge-cp--build-and-render forge-cp--refresh-in-flight)
       (forge-cp-refresh nil)
       buf)))

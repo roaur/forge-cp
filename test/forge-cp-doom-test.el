@@ -226,7 +226,7 @@
                              (lambda (tgt) (setq refined (forge-cp-ticket-id tgt))))
                             ((symbol-function 'forge-cp-agy--open-dispatch-menu)
                              (lambda (tgt _cr) (setq dispatched (forge-cp-ticket-id tgt))))
-                            ((symbol-function 'forge-cp-ui-prompt-status-for-ticket)
+                            ((symbol-function 'forge-cp-triage-prompt-status-for-ticket)
                              (lambda (tgt) (setq moved (forge-cp-ticket-id tgt)))))
                     (forge-cp-embark-browse-issue issue-cand)
                     (forge-cp-embark-inspect-issue issue-cand)

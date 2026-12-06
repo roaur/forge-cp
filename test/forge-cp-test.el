@@ -12,6 +12,8 @@
 (require 'forge-cp-github-test)
 (require 'forge-cp-pane-test)
 (require 'forge-cp-compose-test)
+(require 'forge-cp-agy-state-test)
+(require 'forge-cp-triage-test)
 (require 'forge-cp-ui-test)
 (require 'forge-cp-inspect-test)
 (require 'forge-cp-agy-test)

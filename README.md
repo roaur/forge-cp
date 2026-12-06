@@ -28,7 +28,9 @@ flowchart LR
   GH["forge-cp-github.el<br/>(GraphQL & gh CLI adapter)"]
   Pane["forge-cp-pane.el<br/>(right split & ghostel integration)"]
   Compose["forge-cp-compose.el<br/>(*forge-cp-compose* Markdown mode)"]
-  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, triage)"]
+  AgyState["forge-cp-agy-state.el<br/>(Antigravity hook state & poller)"]
+  Triage["forge-cp-triage.el<br/>(Project v2 & issue triage)"]
+  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, marks)"]
   Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect* Story/PR views)"]
   Agy["forge-cp-agy.el<br/>(issue picker & Antigravity dispatch)"]
   Capture["forge-cp-capture.el<br/>(global contextual capture & hl-todo)"]
@@ -41,14 +43,25 @@ flowchart LR
   Git --> Pane
   Core --> Compose
   Pane --> Compose
-  Git --> UI
-  GH --> UI
+  Core --> AgyState
+  Git --> Triage
+  GH --> Triage
+  Compose --> Triage
   Pane --> UI
+  AgyState --> UI
+  Triage --> UI
   Compose --> Inspect
+  AgyState --> Inspect
+  Triage --> Inspect
   UI --> Inspect
+  AgyState --> Agy
+  Triage --> Agy
   Inspect --> Agy
   Compose --> Capture
+  Triage --> Capture
   UI --> Capture
+  AgyState --> Doom
+  Triage --> Doom
   UI --> Doom
   Agy --> Entry
   Capture --> Entry
