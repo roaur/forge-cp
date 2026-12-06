@@ -39,11 +39,12 @@ flowchart LR
   Compose["forge-cp-compose.el<br/>(*forge-cp-compose* Markdown mode)"]
   AgyState["forge-cp-agy-state.el<br/>(Antigravity hook state & poller)"]
   Triage["forge-cp-triage.el<br/>(Project v2 & issue triage)"]
-  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, marks)"]
+  UI["forge-cp-ui.el<br/>(renderer, faces, KPIs, marks)"]
   Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect* Story/PR views)"]
   Agy["forge-cp-agy.el<br/>(issue picker & Antigravity dispatch)"]
   Capture["forge-cp-capture.el<br/>(global contextual capture & hl-todo)"]
   Doom["forge-cp-doom.el<br/>(modeline, dashboard, Marginalia/Embark, workspaces)"]
+  Commands["forge-cp-commands.el<br/>(keymaps, Evil, Transients, mode)"]
   Entry["forge-cp.el<br/>(3-trigger sync & cache)"]
 
   Core --> Git
@@ -72,9 +73,11 @@ flowchart LR
   AgyState --> Doom
   Triage --> Doom
   UI --> Doom
-  Agy --> Entry
-  Capture --> Entry
-  Doom --> Entry
+  Inspect --> Commands
+  Agy --> Commands
+  Capture --> Commands
+  Doom --> Commands
+  Commands --> Entry
 ```
 
 ### Three-Trigger Sync & Board Assembly

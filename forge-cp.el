@@ -28,6 +28,7 @@
 (require 'forge-cp-agy)
 (require 'forge-cp-capture)
 (require 'forge-cp-doom)
+(require 'forge-cp-commands)
 
 ;;;; External Declarations
 
@@ -464,6 +465,7 @@ Never starts overlapping refresh cycles."
                    "forge-cp-agy"
                    "forge-cp-capture"
                    "forge-cp-doom"
+                   "forge-cp-commands"
                    "forge-cp")))
     (dolist (mod modules)
       (load mod nil t))

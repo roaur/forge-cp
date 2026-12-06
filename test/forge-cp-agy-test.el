@@ -13,6 +13,7 @@
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
 (require 'forge-cp-agy)
+(require 'forge-cp-commands)
 
 (ert-deftest forge-cp-test-agy-path-and-project-resolution ()
   (should (equal (forge-cp-agy-wsl-to-windows-path "/mnt/c/Users/roman/git/worktrees/app/gh-12-fix")
@@ -472,11 +473,11 @@
                 (forge-cp-ui-toggle-mark)
                 (should (= (length (forge-cp-ui-marked-tickets)) 3))
                 ;; Pressing `A' with marks opens batch dispatch instead of single dispatch
-                (let* ((batch-opened nil)
-                       (forge-cp-ui-agy-batch-dispatch-fn
-                        (lambda (tkts) (setq batch-opened (mapcar #'forge-cp-ticket-id tkts)))))
-                  (forge-cp-ui-send-to-antigravity nil)
-                  (should (equal batch-opened '("roaur/app#2" "roaur/missing#4" "roaur/app#3"))))
+                (let ((batch-opened nil))
+                  (cl-letf (((symbol-function 'forge-cp-agy-open-batch-dispatch-menu)
+                             (lambda (tkts) (setq batch-opened (mapcar #'forge-cp-ticket-id tkts)))))
+                    (forge-cp-ui-send-to-antigravity nil)
+                    (should (equal batch-opened '("roaur/app#2" "roaur/missing#4" "roaur/app#3")))))
                 ;; Fan out parallel /goal fleet; missing#4 fails cleanly without aborting app#2/#3
                 (let* ((created-branches nil)
                        (dispatched-payloads nil)

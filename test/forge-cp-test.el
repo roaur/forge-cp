@@ -19,6 +19,7 @@
 (require 'forge-cp-agy-test)
 (require 'forge-cp-capture-test)
 (require 'forge-cp-doom-test)
+(require 'forge-cp-commands-test)
 
 (ert-deftest forge-cp-test-release-please-and-done-crossref-isolation ()
   "Automated release-please PRs and Done/CLOSED cross-refs do not resurrect tickets."

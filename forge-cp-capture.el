@@ -34,7 +34,6 @@
 
 (defvar hl-todo-keyword-alist)
 (defvar forge-cp-ci-repo)
-(defvar forge-cp-ui-capture-fn)
 (defvar forge-cp-ui-store-project-meta-fn)
 (defvar forge-cp-inspect--target-kind)
 (defvar forge-cp-inspect--target)
@@ -855,9 +854,6 @@ GitHub issue is created."
   (unless (forge-cp-capture-detect-hl-todo (point) nil)
     (user-error "No TODO/FIXME comment found on the current line"))
   (forge-cp-capture-issue t))
-
-;; Register UI callback
-(setq forge-cp-ui-capture-fn #'forge-cp-capture-issue)
 
 (provide 'forge-cp-capture)
 ;;; forge-cp-capture.el ends here

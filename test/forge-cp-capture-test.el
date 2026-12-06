@@ -71,7 +71,9 @@
         (should (string-match-p "````elisp" md))))
     ;; 4. Inside `*forge-control-plane*' -> empty context, repo inferred from ticket
     (with-temp-buffer
-      (forge-control-plane-mode)
+      (magit-section-mode)
+      (setq major-mode 'forge-control-plane-mode)
+      (setq-local forge-cp-ui--group-by forge-cp-default-grouping)
       (let ((tkt (forge-cp-ticket-create :id "roaur/forge-cp#2" :short-id "forge-cp#2"
                                          :repo "roaur/forge-cp" :number 2
                                          :title "Capture" :board-status "Todo")))

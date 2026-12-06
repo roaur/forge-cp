@@ -1350,10 +1350,5 @@ when called with prefix arg FORCE-PICKER (`C-u A')."
             (forge-cp-agy--open-dispatch-menu tkt cr)
           (forge-cp-agy-pick-and-dispatch)))))))
 
-;; Register UI callbacks
-(setq forge-cp-ui-agy-dispatch-fn #'forge-cp-agy-dispatch-at-point
-      forge-cp-ui-agy-batch-dispatch-fn #'forge-cp-agy-open-batch-dispatch-menu
-      forge-cp-ui-agy-pick-fn #'forge-cp-agy-pick-and-dispatch)
-
 (provide 'forge-cp-agy)
 ;;; forge-cp-agy.el ends here
