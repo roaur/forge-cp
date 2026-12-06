@@ -119,6 +119,12 @@ Defaults to `forge-cp-default-grouping'.")
 (defvar-local forge-cp-ui--cached-worktrees nil
   "Most recent list of scanned `forge-cp-worktree' structs.")
 
+(defvar-local forge-cp-ui--marked-ticket-ids nil
+  "Ordered list of marked `Todo' ticket IDs in `*forge-control-plane*'.")
+
+(defvar forge-cp-ui-state-change-hook nil
+  "Normal hook run after `*forge-control-plane*' renders or agent states change.")
+
 (defvar forge-cp-ui--detail-cache (make-hash-table :test 'equal)
   "Tier-2 cache mapping CR state keys to `(:files LIST :commits LIST)'.")
 
@@ -143,8 +149,17 @@ Defaults to `forge-cp-default-grouping'.")
 (defvar forge-cp-ui-agy-dispatch-fn nil
   "Callback `(fn &optional force-picker)' to dispatch an issue to Antigravity.")
 
+(defvar forge-cp-ui-agy-batch-dispatch-fn nil
+  "Callback `(fn tickets)' to batch-dispatch marked Todo Stories.")
+
 (defvar forge-cp-ui-agy-pick-fn nil
   "Callback `(fn)' invoked to pick or create a repo issue for Antigravity.")
+
+(defvar forge-cp-ui-open-workspace-fn nil
+  "Callback `(fn)' to open a Doom workspace (`W') for CR at point.")
+
+(defvar forge-cp-ui-read-issue-fn nil
+  "Optional `(fn prompt issues &rest opts)' for Marginalia/Embark picking.")
 
 (defvar forge-cp-ui-capture-fn nil
   "Callback `(fn)' invoked to capture a new GitHub issue without dispatching.")
@@ -303,6 +318,11 @@ Defaults to `forge-cp-default-grouping'.")
 (defface forge-cp-stale-warn
   '((t :inherit warning :weight semi-bold))
   "Face for stale active PR/branch age indicators."
+  :group 'forge-cp)
+
+(defface forge-cp-mark
+  '((t :inherit warning :weight bold))
+  "Face for Magit/Dired-style `*` selection marks on Todo Stories."
   :group 'forge-cp)
 
 (defface forge-cp-story-header
@@ -614,7 +634,8 @@ Returns `'waiting', `'running', `'active', or `'idle'."
       (setq-local forge-cp-agent-state 'idle
                   forge-cp-agent-last-activity (float-time)))
     (forge-cp-ui--schedule-badge-rerender 0.2)
-    (forge-cp-ui--schedule-idle-recheck)))
+    (forge-cp-ui--schedule-idle-recheck)
+    (run-hooks 'forge-cp-ui-state-change-hook)))
 
 (defun forge-cp-ui--on-ghostel-command-finish (buf _exit-code)
   "Mark unselected agent BUF as `'waiting' on OSC 133 command finish."
@@ -623,11 +644,13 @@ Returns `'waiting', `'running', `'active', or `'idle'."
     (unless (eq (window-buffer (selected-window)) buf)
       (with-current-buffer buf
         (setq-local forge-cp-agent-state 'waiting)))
-    (forge-cp-ui--schedule-badge-rerender 0.1)))
+    (forge-cp-ui--schedule-badge-rerender 0.1)
+    (run-hooks 'forge-cp-ui-state-change-hook)))
 
 (defun forge-cp-ui--on-ghostel-exit (_buf _status)
   "Refresh `*forge-control-plane*' badges when a managed `ghostel' exits."
-  (forge-cp-ui--schedule-badge-rerender 0.1))
+  (forge-cp-ui--schedule-badge-rerender 0.1)
+  (run-hooks 'forge-cp-ui-state-change-hook))
 
 (defun forge-cp-ui--on-ghostel-notification (&rest _)
   "Mark unselected agent buffer as `'waiting' on OSC 9 / OSC 777 notification."
@@ -636,7 +659,8 @@ Returns `'waiting', `'running', `'active', or `'idle'."
                (eq (buffer-local-value 'forge-cp-ghostel-role buf) 'agent)
                (not (eq (window-buffer (selected-window)) buf)))
       (setq-local forge-cp-agent-state 'waiting)
-      (forge-cp-ui--schedule-badge-rerender 0.1))))
+      (forge-cp-ui--schedule-badge-rerender 0.1)
+      (run-hooks 'forge-cp-ui-state-change-hook))))
 
 (defun forge-cp-ui--on-ghostel-redraw (buf &optional _force)
   "Track recent PTY output activity in managed agent `ghostel' buffers."
@@ -660,7 +684,8 @@ Returns `'waiting', `'running', `'active', or `'idle'."
                (eq (buffer-local-value 'forge-cp-agent-state buf) 'waiting))
       (with-current-buffer buf
         (setq-local forge-cp-agent-state 'idle))
-      (forge-cp-ui--schedule-badge-rerender 0.05))))
+      (forge-cp-ui--schedule-badge-rerender 0.05)
+      (run-hooks 'forge-cp-ui-state-change-hook))))
 
 (defun forge-cp-ui--install-ghostel-hooks ()
   "Wire `ghostel' command, notification, redraw, and exit hooks for radar."
@@ -787,7 +812,8 @@ Returns a sorted alist of `(NORMALIZED-PATH . PLIST)' where PLIST has
     (when (memq (plist-get info :status) '(waiting error))
       (puthash conv-id (or (plist-get info :updated-at) (float-time))
                forge-cp-ui--agy-acked)
-      (forge-cp-ui--schedule-badge-rerender 0.05))))
+      (forge-cp-ui--schedule-badge-rerender 0.05)
+      (run-hooks 'forge-cp-ui-state-change-hook))))
 
 (defun forge-cp-ui-poll-antigravity-states ()
   "Refresh cached Antigravity Desktop states and re-render only if changed."
@@ -799,7 +825,8 @@ Returns a sorted alist of `(NORMALIZED-PATH . PLIST)' where PLIST has
           (with-current-buffer cp-buf
             (forge-cp-ui-render forge-cp-ui--tickets
                                 forge-cp-ui--meta
-                                forge-cp-ui--cached-worktrees)))))))
+                                forge-cp-ui--cached-worktrees))))
+      (run-hooks 'forge-cp-ui-state-change-hook))))
 
 (defun forge-cp-ui--register-workspace-buffer (buf)
   "Register BUF with Doom's active `persp-mode' workspace if available."
@@ -1620,6 +1647,7 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
          (todo-n (or (plist-get meta :todo-count)
                      (plist-get kpis :todo)
                      0))
+         (marked-n (length (forge-cp-ui-marked-tickets)))
          (group-by (forge-cp-ui--current-grouping))
          (group-str (if (eq group-by 'repo) "Group: Repo" "Group: Story"))
          (kpi-name (pcase forge-cp-ui--active-filter
@@ -1692,13 +1720,18 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
              (format "Filter: %s" filter-name)
              'all
              (if any-filter 'forge-cp-notice 'forge-cp-header-meta))
+            (if (> marked-n 0)
+                (concat "   "
+                        (propertize (format "[★ %d marked — A: batch dispatch · U: clear]" marked-n)
+                                    'font-lock-face 'forge-cp-mark))
+              "")
             "\n")
     (when repo-summaries
       (insert (propertize " Repos: " 'font-lock-face 'forge-cp-header-meta)
               (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
               "\n"))
     (insert (propertize
-             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [n] new  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [P] +board  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
+             " Keys: [TAB] fold  [i/K] inspect  [gd] jump  [gj/gk] story  []/[] attn  [W] ws  [*] mark  [A] agy/batch  [s] status  [t] term  [a] agent  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -2042,10 +2075,13 @@ Optional OPTS plist supports `:last-p', `:cols', `:prefix', and
                        (propertize (format "⚠ %d" attn-count) 'font-lock-face 'forge-cp-ci-running)
                      ""))
          (short-id (or (forge-cp-ticket-short-id ticket) "UNLINKED"))
+         (marked-p (forge-cp-ui--ticket-marked-p ticket))
+         (mark-str (if marked-p (propertize "* " 'font-lock-face 'forge-cp-mark) ""))
          (title-face (if is-todo 'forge-cp-ticket-status-todo 'bold))
          (raw-heading
           (concat
            (propertize "▎ " 'font-lock-face repo-face)
+           mark-str
            (propertize (format "[%s]" status) 'font-lock-face status-face)
            "  "
            (propertize short-id 'font-lock-face repo-face)
@@ -2138,9 +2174,12 @@ OPTS plist carries `:last-p', `:cols', and `:home-repo'."
          (conn (propertize (if last-p "│  └─ " "│  ├─ ")
                            'font-lock-face 'forge-cp-tree-gutter))
          (child-prefix (if last-p "│     " "│  │  "))
+         (marked-p (forge-cp-ui--ticket-marked-p ticket))
+         (mark-str (if marked-p (propertize "* " 'font-lock-face 'forge-cp-mark) ""))
          (heading
           (concat
            conn
+           mark-str
            (if unlinked-p
                ""
              (concat (propertize (format "[%s]" status) 'font-lock-face status-face) " "))
@@ -2448,7 +2487,8 @@ Preserves section fold states and restores cursor position (including
             (set-window-point w restored-pos)
             (when (<= ws (point-max))
               (set-window-start w ws t))))))
-    (magit-section-update-highlight)))
+    (magit-section-update-highlight)
+    (run-hooks 'forge-cp-ui-state-change-hook)))
 
 ;;;; Section Context Helpers
 
@@ -2821,11 +2861,20 @@ Passing `'all' clears both the KPI filter and any active repository filter."
 
 (defun forge-cp-ui-send-to-antigravity (&optional force-picker)
   "Send the Story/Issue at point to Antigravity Desktop.
+When Todo Stories are marked (`*') in `*forge-control-plane*' and FORCE-PICKER
+is nil, opens the parallel batch fleet dispatch transient.
 With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
   (interactive "P")
-  (if (functionp forge-cp-ui-agy-dispatch-fn)
-      (funcall forge-cp-ui-agy-dispatch-fn force-picker)
-    (user-error "Antigravity dispatch module not loaded")))
+  (cond
+   ((and (not force-picker)
+         (derived-mode-p 'forge-control-plane-mode)
+         (forge-cp-ui-marked-tickets)
+         (functionp forge-cp-ui-agy-batch-dispatch-fn))
+    (funcall forge-cp-ui-agy-batch-dispatch-fn (forge-cp-ui-marked-tickets)))
+   ((functionp forge-cp-ui-agy-dispatch-fn)
+    (funcall forge-cp-ui-agy-dispatch-fn force-picker))
+   (t
+    (user-error "Antigravity dispatch module not loaded"))))
 
 (defun forge-cp-ui-pick-issue-for-antigravity ()
   "Pick an open issue across local repos (or create one) and send to Antigravity."
@@ -3010,23 +3059,42 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
              (let ((win (forge-cp--display-in-right-pane buf)))
                (set-window-parameter win 'magit-dedicated nil)))))))))
 
+(defun forge-cp-ui--reveal-section (sec)
+  "Unfold all hidden ancestors of SEC, move point to its start, and highlight."
+  (let ((ancestors nil)
+        (cur (oref sec parent)))
+    (while (and cur (not (eq cur magit-root-section)))
+      (push cur ancestors)
+      (setq cur (oref cur parent)))
+    (dolist (anc ancestors)
+      (when (oref anc hidden)
+        (magit-section-show anc)))
+    (goto-char (oref sec start))
+    (magit-section-update-highlight)))
+
+(defun forge-cp-ui--collect-attention-sections ()
+  "Return list of `(SECTION . REASON)' for attention CRs in buffer order."
+  (let ((items nil))
+    (when magit-root-section
+      (magit-map-sections
+       (lambda (sec)
+         (when (object-of-class-p sec 'forge-cp-cr-section)
+           (when-let* ((reason (forge-cp-ui--cr-attention-reason (oref sec value))))
+             (push (cons sec reason) items))))
+       magit-root-section))
+    (nreverse items)))
+
 (defun forge-cp-ui-next-attention ()
   "Jump to the next CR needing attention (waiting agent/agy, failed CI, conflicts)."
   (interactive)
   (let ((agent-waiting nil)
         (other-attn nil))
-    (when magit-root-section
-      (magit-map-sections
-       (lambda (sec)
-         (when (object-of-class-p sec 'forge-cp-cr-section)
-           (let* ((cr (oref sec value))
-                  (reason (forge-cp-ui--cr-attention-reason cr)))
-             (when reason
-               (if (or (string-suffix-p "waiting" reason)
-                       (string-prefix-p "Antigravity" reason))
-                   (push (cons sec reason) agent-waiting)
-                 (push (cons sec reason) other-attn))))))
-       magit-root-section))
+    (dolist (item (forge-cp-ui--collect-attention-sections))
+      (let ((reason (cdr item)))
+        (if (or (string-suffix-p "waiting" reason)
+                (string-prefix-p "Antigravity" reason))
+            (push item agent-waiting)
+          (push item other-attn))))
     (let* ((candidates (append (nreverse agent-waiting) (nreverse other-attn)))
            (cur-pos (point))
            (next (or (cl-find-if (lambda (item) (> (oref (car item) start) cur-pos))
@@ -3034,22 +3102,229 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
                      (car candidates))))
       (if (null next)
           (message "forge-cp: all clear — no agents waiting or failing checks")
-        (let* ((sec (car next))
-               (reason (cdr next))
-               (ancestors nil)
-               (cur (oref sec parent)))
-          (while (and cur (not (eq cur magit-root-section)))
-            (push cur ancestors)
-            (setq cur (oref cur parent)))
-          (dolist (anc ancestors)
-            (when (oref anc hidden)
-              (magit-section-show anc)))
-          (goto-char (oref sec start))
-          (magit-section-update-highlight)
+        (let ((sec (car next))
+              (reason (cdr next)))
+          (forge-cp-ui--reveal-section sec)
           (message "Attention: %s (%s)"
                    (or (forge-cp-cr-branch (oref sec value))
                        (forge-cp-cr-title (oref sec value)))
                    reason))))))
+
+(defun forge-cp-ui-next-attention-item ()
+  "Jump forward in buffer order to the next CR needing attention (`]')."
+  (interactive)
+  (let* ((items (forge-cp-ui--collect-attention-sections))
+         (line-end (line-end-position))
+         (next (or (cl-find-if (lambda (item) (> (oref (car item) start) line-end))
+                               items)
+                   (car items))))
+    (if (null next)
+        (message "forge-cp: all clear — no attention items")
+      (forge-cp-ui--reveal-section (car next))
+      (message "Attention: %s (%s)"
+               (or (forge-cp-cr-branch (oref (car next) value))
+                   (forge-cp-cr-title (oref (car next) value)))
+               (cdr next)))))
+
+(defun forge-cp-ui-prev-attention-item ()
+  "Jump backward in buffer order to the previous CR needing attention (`[')."
+  (interactive)
+  (let* ((items (forge-cp-ui--collect-attention-sections))
+         (line-beg (line-beginning-position))
+         (prev (or (car (last (cl-remove-if-not
+                               (lambda (item) (< (oref (car item) start) line-beg))
+                               items)))
+                   (car (last items)))))
+    (if (null prev)
+        (message "forge-cp: all clear — no attention items")
+      (forge-cp-ui--reveal-section (car prev))
+      (message "Attention: %s (%s)"
+               (or (forge-cp-cr-branch (oref (car prev) value))
+                   (forge-cp-cr-title (oref (car prev) value)))
+               (cdr prev)))))
+
+(defun forge-cp-ui--story-sections ()
+  "Return all `forge-cp-ticket-section' instances in buffer order."
+  (let ((sections nil))
+    (when magit-root-section
+      (magit-map-sections
+       (lambda (sec)
+         (when (object-of-class-p sec 'forge-cp-ticket-section)
+           (push sec sections)))
+       magit-root-section))
+    (nreverse sections)))
+
+(defun forge-cp-ui-next-story ()
+  "Move point to the next Story heading (`gj')."
+  (interactive)
+  (let* ((stories (forge-cp-ui--story-sections))
+         (line-end (line-end-position))
+         (next (cl-find-if (lambda (s) (> (oref s start) line-end)) stories)))
+    (if next
+        (forge-cp-ui--reveal-section next)
+      (message "forge-cp: already at last story"))))
+
+(defun forge-cp-ui-prev-story ()
+  "Move point to the previous Story heading (`gk')."
+  (interactive)
+  (let* ((stories (forge-cp-ui--story-sections))
+         (line-beg (line-beginning-position))
+         (prev (car (last (cl-remove-if-not
+                           (lambda (s) (< (oref s start) line-beg))
+                           stories)))))
+    (if prev
+        (forge-cp-ui--reveal-section prev)
+      (message "forge-cp: already at first story"))))
+
+(defun forge-cp-ui-goto-definition ()
+  "Context-aware `gd': visit file, or open worktree/repo directory in right pane."
+  (interactive)
+  (cond
+   ((forge-cp-ui--file-at-point)
+    (forge-cp-ui-visit-file))
+   ((forge-cp-ui--cr-at-point)
+    (let* ((cr (forge-cp-ui--cr-at-point))
+           (wt (forge-cp-cr-worktree cr))
+           (wt-path (and wt (forge-cp-worktree-path wt))))
+      (cond
+       ((and wt-path (file-directory-p wt-path))
+        (forge-cp-ui--ack-antigravity-for-cr cr)
+        (let* ((buf (dired-noselect (file-name-as-directory (expand-file-name wt-path))))
+               (win (forge-cp--display-in-right-pane buf)))
+          (set-window-parameter win 'magit-dedicated nil)))
+       ((and (forge-cp-cr-url cr) (not (string-empty-p (forge-cp-cr-url cr))))
+        (browse-url (forge-cp-cr-url cr)))
+       (t
+        (user-error "No local worktree or URL for this CR")))))
+   ((forge-cp-ui--ticket-at-point)
+    (let* ((tkt (forge-cp-ui--ticket-at-point))
+           (wt-cr (cl-find-if #'forge-cp-ui--cr-active-work-p
+                              (forge-cp-ticket-crs tkt)))
+           (wt-path (and wt-cr (forge-cp-worktree-path (forge-cp-cr-worktree wt-cr)))))
+      (cond
+       ((and wt-path (file-directory-p wt-path))
+        (forge-cp-ui--ack-antigravity-for-cr wt-cr)
+        (let* ((buf (dired-noselect (file-name-as-directory (expand-file-name wt-path))))
+               (win (forge-cp--display-in-right-pane buf)))
+          (set-window-parameter win 'magit-dedicated nil)))
+       ((and (forge-cp-ticket-url tkt) (not (string-empty-p (forge-cp-ticket-url tkt))))
+        (browse-url (forge-cp-ticket-url tkt)))
+       (t
+        (user-error "No local worktree or URL for %s"
+                    (or (forge-cp-ticket-short-id tkt) "this Story"))))))
+   ((forge-cp-ui--repo-at-point)
+    (let* ((repo (forge-cp-ui--repo-at-point))
+           (repos (forge-cp-git-list-base-repos forge-cp-ui--cached-worktrees))
+           (base-dir (cdr (assoc repo repos))))
+      (unless (and base-dir (file-directory-p base-dir))
+        (user-error "No local base clone found for %s" repo))
+      (let* ((buf (dired-noselect (file-name-as-directory (expand-file-name base-dir))))
+             (win (forge-cp--display-in-right-pane buf)))
+        (set-window-parameter win 'magit-dedicated nil))))
+   (t
+    (user-error "Move point to a file, CR, Story, or repository row first"))))
+
+(defun forge-cp-ui-open-worktree-workspace ()
+  "Open/switch to a dedicated Doom workspace (`W') rooted at CR's worktree."
+  (interactive)
+  (if (functionp forge-cp-ui-open-workspace-fn)
+      (funcall forge-cp-ui-open-workspace-fn)
+    (user-error "Doom workspace integration not loaded")))
+
+;;;; Todo Row Marking (* / u / U)
+
+(defun forge-cp-ui--ticket-markable-p (ticket)
+  "Return non-nil if TICKET is a real linked `Todo'/`Backlog' Story."
+  (and ticket
+       (not (forge-cp-ui--ticket-unlinked-p ticket))
+       (forge-cp-ticket-repo ticket)
+       (integerp (forge-cp-ticket-number ticket))
+       (forge-cp-ticket-todo-p ticket)))
+
+(defun forge-cp-ui--ticket-marked-p (ticket)
+  "Return non-nil if TICKET is currently marked in `*forge-control-plane*'."
+  (and ticket
+       (forge-cp-ui--ticket-markable-p ticket)
+       (member (forge-cp-ticket-id ticket) forge-cp-ui--marked-ticket-ids)
+       t))
+
+(defun forge-cp-ui-marked-tickets ()
+  "Return ordered list of currently marked `Todo' `forge-cp-ticket' structs."
+  (let ((out nil))
+    (dolist (tid forge-cp-ui--marked-ticket-ids)
+      (when-let* ((tkt (cl-find tid forge-cp-ui--tickets
+                                :key #'forge-cp-ticket-id
+                                :test #'equal)))
+        (when (forge-cp-ui--ticket-markable-p tkt)
+          (push tkt out))))
+    (nreverse out)))
+
+(defun forge-cp-ui-clear-marks (&optional ticket-ids)
+  "Clear marks in `*forge-control-plane*'.
+When TICKET-IDS is non-nil, clears only those IDs; otherwise clears all marks."
+  (when-let* ((buf (get-buffer forge-cp-buffer-name)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (setq forge-cp-ui--marked-ticket-ids
+              (if ticket-ids
+                  (cl-remove-if (lambda (id) (member id ticket-ids))
+                                forge-cp-ui--marked-ticket-ids)
+                nil))
+        (forge-cp-ui-render forge-cp-ui--tickets
+                            forge-cp-ui--meta
+                            forge-cp-ui--cached-worktrees)))))
+
+(defun forge-cp-ui--advance-to-next-story ()
+  "Advance point to the next Story heading after marking/unmarking."
+  (let* ((stories (forge-cp-ui--story-sections))
+         (line-end (line-end-position))
+         (next (cl-find-if (lambda (s) (> (oref s start) line-end)) stories)))
+    (when next
+      (forge-cp-ui--reveal-section next))))
+
+(defun forge-cp-ui-toggle-mark ()
+  "Toggle `*` selection mark on the `Todo' Story at point and advance."
+  (interactive)
+  (let ((tkt (forge-cp-ui--ticket-at-point)))
+    (unless (forge-cp-ui--ticket-markable-p tkt)
+      (user-error "Only Todo/Backlog Stories with a GitHub issue can be marked"))
+    (let ((tid (forge-cp-ticket-id tkt)))
+      (if (member tid forge-cp-ui--marked-ticket-ids)
+          (setq forge-cp-ui--marked-ticket-ids
+                (delete tid forge-cp-ui--marked-ticket-ids))
+        (setq forge-cp-ui--marked-ticket-ids
+              (append forge-cp-ui--marked-ticket-ids (list tid)))))
+    (forge-cp-ui-render forge-cp-ui--tickets
+                        forge-cp-ui--meta
+                        forge-cp-ui--cached-worktrees)
+    (forge-cp-ui--advance-to-next-story)
+    (message "forge-cp: %d Todo %s marked"
+             (length (forge-cp-ui-marked-tickets))
+             (if (= (length (forge-cp-ui-marked-tickets)) 1) "story" "stories"))))
+
+(defun forge-cp-ui-unmark-story ()
+  "Remove selection mark from the Story at point and advance."
+  (interactive)
+  (let ((tkt (forge-cp-ui--ticket-at-point)))
+    (unless tkt
+      (user-error "Move point to a Story row first"))
+    (let ((tid (forge-cp-ticket-id tkt)))
+      (setq forge-cp-ui--marked-ticket-ids
+            (delete tid forge-cp-ui--marked-ticket-ids)))
+    (forge-cp-ui-render forge-cp-ui--tickets
+                        forge-cp-ui--meta
+                        forge-cp-ui--cached-worktrees)
+    (forge-cp-ui--advance-to-next-story)))
+
+(defun forge-cp-ui-unmark-all ()
+  "Clear all `*` marks in `*forge-control-plane*'."
+  (interactive)
+  (let ((n (length forge-cp-ui--marked-ticket-ids)))
+    (setq forge-cp-ui--marked-ticket-ids nil)
+    (forge-cp-ui-render forge-cp-ui--tickets
+                        forge-cp-ui--meta
+                        forge-cp-ui--cached-worktrees)
+    (message "forge-cp: cleared %d %s" n (if (= n 1) "mark" "marks"))))
 
 (defun forge-cp-ui--cr-checkout-spec (cr)
   "Return (BRANCH . EXISTING-REMOTE-P) if CR has an un-checked-out branch.
@@ -3407,31 +3682,47 @@ open issues across local repositories (or accepts `owner/repo#N')."
                    (message "forge-cp: failed to fetch open issues: %s"
                             (or (plist-get res :error) "unknown error"))
                  (let* ((issues (plist-get res :issues))
-                        (by-label (make-hash-table :test 'equal))
-                        (labels nil))
-                   (dolist (item issues)
-                     (let ((lbl (format "%-32s  %s"
-                                        (or (forge-cp-ticket-id item) "")
-                                        (or (forge-cp-ticket-title item) ""))))
-                       (puthash lbl item by-label)
-                       (push lbl labels)))
-                   (let* ((picked (forge-cp-ui--completing-read-ordered
-                                   (format "Add issue to Project v2 (%d open, or owner/repo#N): "
-                                           (length issues))
-                                   (nreverse labels) nil nil))
-                          (chosen (or (gethash picked by-label)
-                                      (when-let* ((parsed (forge-cp-parse-ticket-id (string-trim picked))))
-                                        (let ((tid (string-trim picked)))
-                                          (forge-cp-ticket-create
-                                           :id tid
-                                           :short-id (forge-cp-ticket-short-id-from-id tid)
-                                           :repo (car parsed)
-                                           :number (cdr parsed)
-                                           :title tid
-                                           :board-status "Off-board"))))))
-                     (if chosen
-                         (forge-cp-ui-prompt-status-for-ticket chosen)
-                       (user-error "Select an issue or enter owner/repo#N")))))))))))))
+                        (prompt (format "Add issue to Project v2 (%d open, or owner/repo#N): "
+                                        (length issues)))
+                        (chosen
+                         (if (functionp forge-cp-ui-read-issue-fn)
+                             (let ((sel (funcall forge-cp-ui-read-issue-fn
+                                                 prompt issues :allow-freeform t)))
+                               (pcase (car sel)
+                                 (:ticket (cdr sel))
+                                 (:raw (when-let* ((parsed (forge-cp-parse-ticket-id
+                                                            (string-trim (cdr sel)))))
+                                         (let ((tid (string-trim (cdr sel))))
+                                           (forge-cp-ticket-create
+                                            :id tid
+                                            :short-id (forge-cp-ticket-short-id-from-id tid)
+                                            :repo (car parsed)
+                                            :number (cdr parsed)
+                                            :title tid
+                                            :board-status "Off-board"))))))
+                           (let ((by-label (make-hash-table :test 'equal))
+                                 (labels nil))
+                             (dolist (item issues)
+                               (let ((lbl (format "%-32s  %s"
+                                                  (or (forge-cp-ticket-id item) "")
+                                                  (or (forge-cp-ticket-title item) ""))))
+                                 (puthash lbl item by-label)
+                                 (push lbl labels)))
+                             (let ((picked (forge-cp-ui--completing-read-ordered
+                                            prompt (nreverse labels) nil nil)))
+                               (or (gethash picked by-label)
+                                   (when-let* ((parsed (forge-cp-parse-ticket-id (string-trim picked))))
+                                     (let ((tid (string-trim picked)))
+                                       (forge-cp-ticket-create
+                                        :id tid
+                                        :short-id (forge-cp-ticket-short-id-from-id tid)
+                                        :repo (car parsed)
+                                        :number (cdr parsed)
+                                        :title tid
+                                        :board-status "Off-board")))))))))
+                   (if chosen
+                       (forge-cp-ui-prompt-status-for-ticket chosen)
+                     (user-error "Select an issue or enter owner/repo#N"))))))))))))
 
 (defun forge-cp-ui-edit-issue-body ()
   "Edit the GitHub Issue body for the Story at point in `*forge-cp-compose*'."
@@ -3549,13 +3840,17 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
   [["Worktrees & Terminals"
     ("t" "Toggle shell terminal (right pane)"     forge-cp-ui-toggle-terminal)
     ("a" "Toggle/launch coding agent terminal"    forge-cp-ui-toggle-agent)
-    ("A" "Send Story/Issue to Antigravity"        forge-cp-ui-send-to-antigravity)
+    ("A" "Send Story / Batch marked fleet → Agy"  forge-cp-ui-send-to-antigravity)
     ("c" "Pick/create repo issue → Antigravity"   forge-cp-ui-pick-issue-for-antigravity)
+    ("W" "Open CR worktree in Doom workspace"     forge-cp-ui-open-worktree-workspace)
     ("m" "Open Magit status (right pane)"         forge-cp-ui-open-magit)
     ("d" "Diff branch vs merge-base (right pane)" forge-cp-ui-diff-branch)
     ("v" "Visit changed file in worktree"         forge-cp-ui-visit-file)
     ("w" "Create new Story worktree"              forge-cp-ui-new-worktree)]
-   ["Board & Issue Triage"
+   ["Board, Marking & Triage"
+    ("*" "Mark/unmark Todo Story for batch"       forge-cp-ui-toggle-mark)
+    ("u" "Unmark Todo Story at point"             forge-cp-ui-unmark-story)
+    ("U" "Clear all Todo Story marks"             forge-cp-ui-unmark-all)
     ("n" "Capture new GitHub issue (Backlog)"     forge-cp-ui-capture-issue)
     ("s" "Set Story Project v2 status"            forge-cp-ui-set-status)
     ("P" "Add existing issue to Project v2"       forge-cp-ui-add-issue-to-project)
@@ -3563,10 +3858,12 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("L" "Edit Story issue labels"                forge-cp-ui-edit-issue-labels)
     ("X" "Close / reopen Story issue"             forge-cp-ui-toggle-issue-state)]
    ["Review, CI & Navigation"
-    ("i" "Inspect Story / PR & review threads"    forge-cp-ui-inspect)
+    ("i" "Inspect Story / PR (also `K')"          forge-cp-ui-inspect)
     ("I" "Toggle Inspector follow-cursor mode"    forge-cp-ui-toggle-inspect-follow)
     ("l" "View GitHub Actions log (right pane)"   forge-cp-ui-view-ci-logs)
     ("!" "Jump to next item needing attention"    forge-cp-ui-next-attention)
+    ("]" "Next attention item (buffer order)"     forge-cp-ui-next-attention-item)
+    ("[" "Prev attention item (buffer order)"     forge-cp-ui-prev-attention-item)
     ("RET" "Open diff / commit / Magit / URL"     forge-cp-ui-ret)
     ("o" "Open item / board in browser"           forge-cp-ui-browse)]
    ["View & Sync"
@@ -3593,7 +3890,11 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "RET")       #'forge-cp-ui-ret)
     (define-key map [return]          #'forge-cp-ui-ret)
     (define-key map (kbd "i")         #'forge-cp-ui-inspect)
+    (define-key map (kbd "K")         #'forge-cp-ui-inspect)
     (define-key map (kbd "I")         #'forge-cp-ui-toggle-inspect-follow)
+    (define-key map (kbd "M-.")       #'forge-cp-ui-goto-definition)
+    (define-key map (kbd "M-n")       #'forge-cp-ui-next-story)
+    (define-key map (kbd "M-p")       #'forge-cp-ui-prev-story)
     (define-key map (kbd "m")         #'forge-cp-ui-open-magit)
     (define-key map (kbd "d")         #'forge-cp-ui-diff-branch)
     (define-key map (kbd "v")         #'forge-cp-ui-visit-file-or-visual)
@@ -3601,9 +3902,15 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "a")         #'forge-cp-ui-toggle-agent)
     (define-key map (kbd "A")         #'forge-cp-ui-send-to-antigravity)
     (define-key map (kbd "c")         #'forge-cp-ui-pick-issue-for-antigravity)
+    (define-key map (kbd "W")         #'forge-cp-ui-open-worktree-workspace)
+    (define-key map (kbd "*")         #'forge-cp-ui-toggle-mark)
+    (define-key map (kbd "u")         #'forge-cp-ui-unmark-story)
+    (define-key map (kbd "U")         #'forge-cp-ui-unmark-all)
     (define-key map (kbd "n")         #'forge-cp-ui-capture-issue)
     (define-key map (kbd "l")         #'forge-cp-ui-view-ci-logs)
     (define-key map (kbd "!")         #'forge-cp-ui-next-attention)
+    (define-key map (kbd "]")         #'forge-cp-ui-next-attention-item)
+    (define-key map (kbd "[")         #'forge-cp-ui-prev-attention-item)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
     (define-key map (kbd "R")         #'forge-cp-ui-filter-repo)
     (define-key map (kbd "S")         #'forge-cp-ui-toggle-grouping)
@@ -3639,7 +3946,11 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "RET")       #'forge-cp-ui-ret
       [return]          #'forge-cp-ui-ret
       (kbd "i")         #'forge-cp-ui-inspect
+      (kbd "K")         #'forge-cp-ui-inspect
       (kbd "I")         #'forge-cp-ui-toggle-inspect-follow
+      (kbd "gd")        #'forge-cp-ui-goto-definition
+      (kbd "gj")        #'forge-cp-ui-next-story
+      (kbd "gk")        #'forge-cp-ui-prev-story
       (kbd "m")         #'forge-cp-ui-open-magit
       (kbd "d")         #'forge-cp-ui-diff-branch
       (kbd "v")         #'forge-cp-ui-visit-file-or-visual
@@ -3647,9 +3958,15 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "a")         #'forge-cp-ui-toggle-agent
       (kbd "A")         #'forge-cp-ui-send-to-antigravity
       (kbd "c")         #'forge-cp-ui-pick-issue-for-antigravity
+      (kbd "W")         #'forge-cp-ui-open-worktree-workspace
+      (kbd "*")         #'forge-cp-ui-toggle-mark
+      (kbd "u")         #'forge-cp-ui-unmark-story
+      (kbd "U")         #'forge-cp-ui-unmark-all
       (kbd "n")         #'forge-cp-ui-capture-issue
       (kbd "l")         #'forge-cp-ui-view-ci-logs
       (kbd "!")         #'forge-cp-ui-next-attention
+      (kbd "]")         #'forge-cp-ui-next-attention-item
+      (kbd "[")         #'forge-cp-ui-prev-attention-item
       (kbd "/")         #'forge-cp-ui-filter
       (kbd "R")         #'forge-cp-ui-filter-repo
       (kbd "S")         #'forge-cp-ui-toggle-grouping
