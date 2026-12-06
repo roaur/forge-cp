@@ -236,7 +236,7 @@ annotates `hl-todo', restores buffer/window, and never launches Antigravity."
                      (lambda (&rest _) '("bug")))
                     ((symbol-function 'forge-cp-agy--open-dispatch-menu)
                      (lambda (&rest _) (setq dispatched t)))
-                    ((symbol-function 'forge-cp-ui-transition-ticket-status)
+                    ((symbol-function 'forge-cp-triage-transition-ticket-status)
                      (lambda (tkt status quiet &optional on-done)
                        (setq transition-args (list tkt status quiet))
                        (when (functionp on-done) (funcall on-done t nil))

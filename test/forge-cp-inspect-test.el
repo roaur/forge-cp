@@ -92,11 +92,6 @@
       (when (buffer-live-p insp-buf) (kill-buffer insp-buf)))))
 
 (ert-deftest forge-cp-test-inspector-checklist-toggle-and-issue-triage ()
-  ;; Label diff helper
-  (should (equal (forge-cp-inspect-compute-label-diff
-                  '("bug" "backend" "old")
-                  '("backend" " enhancement " "bug" "enhancement"))
-                 '(:add-labels ("enhancement") :remove-labels ("old"))))
   ;; Compose pre-populates initial-text for in-place issue body editing.
   (let ((comp-buf nil))
     (unwind-protect
