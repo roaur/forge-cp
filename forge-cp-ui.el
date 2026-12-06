@@ -1125,6 +1125,7 @@ Stories to `In Progress' if `forge-cp-auto-transition-on-dispatch' is non-nil."
 (defun forge-cp-ui--cr-ready-p (cr)
   "Return non-nil if CR is an open PR ready to merge."
   (and (eq (forge-cp-cr-status cr) 'open)
+       (not (forge-cp-cr-automated-release-p cr))
        (not (eq (forge-cp-cr-mergeable cr) 'conflicting))
        (not (memq (forge-cp-cr-ci-status cr) '(fail running)))
        (= (or (forge-cp-cr-unresolved-comments cr) 0) 0)
@@ -1281,6 +1282,8 @@ Returns plist `(:label STRING :face FACE :priority INT :terminal BOOL)'."
       (list :label "↑ OPEN PR" :face 'forge-cp-action-info :priority 12 :terminal nil))
      ((and (eq status 'not-opened) dirty)
       (list :label "✎ DIRTY" :face 'forge-cp-action-info :priority 13 :terminal nil))
+     ((and (eq status 'open) (forge-cp-cr-automated-release-p cr))
+      (list :label "● RELEASE" :face 'forge-cp-action-info :priority 14 :terminal nil))
      ((eq status 'open)
       (list :label "● OPEN" :face 'forge-cp-action-info :priority 14 :terminal nil))
      ((eq status 'draft)
