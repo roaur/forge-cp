@@ -35,7 +35,8 @@ jobs:
             -L . \
             -f batch-byte-compile \
               forge-cp-core.el forge-cp-git.el forge-cp-github.el \
-              forge-cp-inspect.el forge-cp-ui.el forge-cp-agy.el forge-cp.el
+              forge-cp-inspect.el forge-cp-ui.el forge-cp-agy.el \
+              forge-cp-capture.el forge-cp.el
 
       - name: Run ERT tests
         run: |

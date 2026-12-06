@@ -214,6 +214,42 @@ alignment and right-side telemetry stay legible even in a split pane."
                  (integer :tag "Fixed column width"))
   :group 'forge-cp)
 
+(defcustom forge-cp-capture-issue-types
+  '("bug" "feature" "problem" "enhancement")
+  "Preset issue types / labels offered during `forge-cp-capture-issue'."
+  :type '(repeat string)
+  :group 'forge-cp)
+
+(defcustom forge-cp-capture-context-lines 5
+  "Number of surrounding lines before and after point captured from code buffers."
+  :type 'integer
+  :group 'forge-cp)
+
+(defcustom forge-cp-capture-log-context-lines 10
+  "Number of surrounding lines captured from compilation or CI log buffers."
+  :type 'integer
+  :group 'forge-cp)
+
+(defcustom forge-cp-capture-max-snippet-lines 80
+  "Maximum number of lines included in a captured code or log snippet."
+  :type 'integer
+  :group 'forge-cp)
+
+(defcustom forge-cp-capture-annotate-hl-todo 'ask
+  "Whether to rewrite a captured `hl-todo' comment (`TODO:' -> `TODO(#N):').
+When `ask', prompts after the issue is created.  When t, annotates
+automatically.  When nil, never modifies the source buffer."
+  :type '(choice (const :tag "Ask after creation" ask)
+                 (const :tag "Always annotate" t)
+                 (const :tag "Never annotate" nil))
+  :group 'forge-cp)
+
+(defcustom forge-cp-capture-todo-keywords
+  '("TODO" "FIXME" "BUG" "HACK" "KLUDGE" "NOTE" "XXX" "OPTIMIZE" "PERF")
+  "Fallback `hl-todo' keyword list used when `hl-todo-keyword-alist' is unset."
+  :type '(repeat string)
+  :group 'forge-cp)
+
 ;;;; Data Structures
 
 (cl-defstruct (forge-cp-check (:constructor forge-cp-check-create))
@@ -653,6 +689,14 @@ stats."
 (defun forge-cp--normalize-board-status (status)
   "Return normalized lowercase board STATUS string."
   (downcase (string-trim (or status ""))))
+
+(defun forge-cp-ticket-todo-p (ticket)
+  "Return non-nil if TICKET is in a Todo / Backlog Project v2 column."
+  (and ticket
+       (member (forge-cp--normalize-board-status
+                (forge-cp-ticket-board-status ticket))
+               '("todo" "backlog"))
+       t))
 
 (defun forge-cp--cr-status-rank (status)
   "Return sort priority rank for CR STATUS."

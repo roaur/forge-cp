@@ -92,6 +92,10 @@
 (defvar forge-cp-ui--agy-acked (make-hash-table :test 'equal)
   "Map of Antigravity `conversationId' to last acknowledged `updatedAt' timestamp.")
 
+(defvar-local forge-cp-ci-repo nil
+  "Repository \"owner/repo\" associated with a `*forge-cp-ci:*' log buffer.")
+(put 'forge-cp-ci-repo 'permanent-local t)
+
 (defvar-local forge-cp-ui--tickets nil
   "Currently rendered list of `forge-cp-ticket' structs.")
 
@@ -99,7 +103,8 @@
   "Non-nil when \"Todo\" board stories are included in the view.")
 
 (defvar-local forge-cp-ui--active-filter nil
-  "Active KPI filter: nil (all), `'attention', `'ci-fail', `'ready', `'active'.")
+  "Active KPI filter: nil (all), `'attention', `'ci-fail', `'ready',
+`'active', or `'todo'.")
 
 (defvar-local forge-cp-ui--repo-filter nil
   "Active repository filter (\"owner/repo\" or short name), or nil for all repos.")
@@ -141,8 +146,14 @@ Defaults to `forge-cp-default-grouping'.")
 (defvar forge-cp-ui-agy-pick-fn nil
   "Callback `(fn)' invoked to pick or create a repo issue for Antigravity.")
 
+(defvar forge-cp-ui-capture-fn nil
+  "Callback `(fn)' invoked to capture a new GitHub issue without dispatching.")
+
 (defvar forge-cp-ui-project-meta-fn nil
   "Callback `(fn)' returning cached Project v2 metadata plist.")
+
+(defvar forge-cp-ui-store-project-meta-fn nil
+  "Callback `(fn meta-plist)' persisting fetched Project v2 metadata into cache.")
 
 (defvar forge-cp-ui-set-notice-fn nil
   "Callback `(fn notice-str)' to surface a non-fatal header notice.")
@@ -1276,8 +1287,30 @@ Returns plist `(:label STRING :face FACE :priority INT :terminal BOOL)'."
   "Return filtered copy of TICKETS matching KPI FILTER and optional REPO-FILTER."
   (let ((kpi-active (and filter (not (eq filter 'all))))
         (repo-active (and (stringp repo-filter) (not (string-empty-p repo-filter)))))
-    (if (and (not kpi-active) (not repo-active))
-        tickets
+    (cond
+     ((and (not kpi-active) (not repo-active))
+      tickets)
+     ((eq filter 'todo)
+      (let ((out nil))
+        (dolist (tkt tickets)
+          (when (forge-cp-ticket-todo-p tkt)
+            (if (not repo-active)
+                (push (copy-forge-cp-ticket tkt) out)
+              (let* ((crs (forge-cp-ticket-crs tkt))
+                     (matched-crs
+                      (cl-remove-if-not
+                       (lambda (cr)
+                         (forge-cp-ui--repo-matches-p (forge-cp-cr-repo cr) repo-filter))
+                       crs)))
+                (cond
+                 (matched-crs
+                  (let ((copy (copy-forge-cp-ticket tkt)))
+                    (setf (forge-cp-ticket-crs copy) matched-crs)
+                    (push copy out)))
+                 ((forge-cp-ui--repo-matches-p (forge-cp-ticket-repo tkt) repo-filter)
+                  (push (copy-forge-cp-ticket tkt) out)))))))
+        (nreverse out)))
+     (t
       (let ((out nil))
         (dolist (tkt tickets)
           (let* ((crs (forge-cp-ticket-crs tkt))
@@ -1299,7 +1332,7 @@ Returns plist `(:label STRING :face FACE :priority INT :terminal BOOL)'."
                    repo-active
                    (forge-cp-ui--repo-matches-p (forge-cp-ticket-repo tkt) repo-filter))
               (push (copy-forge-cp-ticket tkt) out)))))
-        (nreverse out)))))
+        (nreverse out))))))
 
 (defun forge-cp-ui--compute-repo-summaries (tickets)
   "Compute per-repository summary plists across TICKETS for the header strip.
@@ -1348,12 +1381,15 @@ Sorted by attention count desc, active CR count desc, then short name asc."
                (t (string< (plist-get a :short) (plist-get b :short)))))))))
 
 (defun forge-cp-ui--compute-kpis (tickets)
-  "Compute Mission Control KPI counts across all CRs in TICKETS."
+  "Compute Mission Control KPI counts across all CRs and Stories in TICKETS."
   (let ((attn 0)
         (ci-fail 0)
         (ready 0)
-        (active 0))
+        (active 0)
+        (todo 0))
     (dolist (tkt tickets)
+      (when (forge-cp-ticket-todo-p tkt)
+        (setq todo (1+ todo)))
       (dolist (cr (forge-cp-ticket-crs tkt))
         (when (forge-cp-ui--cr-attention-reason cr)
           (setq attn (1+ attn)))
@@ -1363,7 +1399,7 @@ Sorted by attention count desc, active CR count desc, then short name asc."
           (setq ready (1+ ready)))
         (when (forge-cp-ui--cr-active-work-p cr)
           (setq active (1+ active)))))
-    (list :attention attn :ci-fail ci-fail :ready ready :active active)))
+    (list :attention attn :ci-fail ci-fail :ready ready :active active :todo todo)))
 
 (defun forge-cp-ui--format-diffbar (additions deletions &optional width)
   "Render a WIDTH-cell Unicode diffbar (`++++-') for ADDITIONS and DELETIONS."
@@ -1581,6 +1617,9 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
          (ci-n (plist-get kpis :ci-fail))
          (ready-n (plist-get kpis :ready))
          (active-n (plist-get kpis :active))
+         (todo-n (or (plist-get meta :todo-count)
+                     (plist-get kpis :todo)
+                     0))
          (group-by (forge-cp-ui--current-grouping))
          (group-str (if (eq group-by 'repo) "Group: Repo" "Group: Story"))
          (kpi-name (pcase forge-cp-ui--active-filter
@@ -1588,6 +1627,7 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
                      ('ci-fail "CI Fail")
                      ('ready "Ready")
                      ('active "Active")
+                     ('todo "Todo")
                      (_ nil)))
          (repo-name (when forge-cp-ui--repo-filter
                       (forge-cp-ui--repo-short-name forge-cp-ui--repo-filter)))
@@ -1642,6 +1682,11 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
              (format "[● %d active]" active-n)
              'active
              (if (> active-n 0) 'forge-cp-term-badge 'forge-cp-header-meta))
+            "  "
+            (forge-cp-ui--make-kpi-pill
+             (format "[☐ %d todo]" todo-n)
+             'todo
+             (if (> todo-n 0) 'forge-cp-ticket-status-active 'forge-cp-header-meta))
             "   "
             (forge-cp-ui--make-kpi-pill
              (format "Filter: %s" filter-name)
@@ -1653,7 +1698,7 @@ Uses ROLLUP from `forge-cp-ticket-rollup'."
               (mapconcat #'forge-cp-ui--make-repo-pill repo-summaries "  ")
               "\n"))
     (insert (propertize
-             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [P] +board  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
+             " Keys: [TAB] fold  [i] inspect  [s] status  [e] edit  [n] new  [S] group  [R] repo  [/] filter  [t] term  [a] agent  [A] agy  [c] issue  [P] +board  [m] magit  [!] attn  [w] wt  [f] todo  [gr] sync  [?] help\n"
              'font-lock-face 'forge-cp-header-meta))
     (when err
       (insert (propertize (format " ERROR: %s\n" err) 'font-lock-face 'forge-cp-error)))
@@ -1964,7 +2009,7 @@ Optional OPTS plist supports `:last-p', `:cols', `:prefix', and
 (defun forge-cp-ui--insert-ticket-section (ticket &optional cols)
   "Insert a `forge-cp-ticket-section' card for TICKET and its CRs."
   (let* ((status (or (forge-cp-ticket-board-status ticket) "Active"))
-         (is-todo (string= (downcase (string-trim status)) "todo"))
+         (is-todo (forge-cp-ticket-todo-p ticket))
          (status-face (if is-todo
                           'forge-cp-ticket-status-todo
                         'forge-cp-ticket-status-active))
@@ -2049,7 +2094,7 @@ OPTS plist carries `:last-p', `:cols', and `:home-repo'."
          (unlinked-p (forge-cp-ui--ticket-unlinked-p ticket))
          (status (or (forge-cp-ticket-board-status ticket) "Active"))
          (is-todo (and (not unlinked-p)
-                       (string= (downcase (string-trim status)) "todo")))
+                       (forge-cp-ticket-todo-p ticket)))
          (status-face (if is-todo
                           'forge-cp-ticket-status-todo
                         'forge-cp-ticket-status-active))
@@ -2221,10 +2266,8 @@ Returns a sorted list of repo group plists."
                                               (forge-cp-ticket-crs a)))
                              (ab (cl-count-if #'forge-cp-ui--cr-attention-reason
                                               (forge-cp-ticket-crs b)))
-                             (ta (string= (downcase (string-trim (or (forge-cp-ticket-board-status a) "")))
-                                          "todo"))
-                             (tb (string= (downcase (string-trim (or (forge-cp-ticket-board-status b) "")))
-                                          "todo"))
+                             (ta (forge-cp-ticket-todo-p a))
+                             (tb (forge-cp-ticket-todo-p b))
                              (ca (length (forge-cp-ticket-crs a)))
                              (cb (length (forge-cp-ticket-crs b)))
                              (na (or (forge-cp-ticket-number a) most-positive-fixnum))
@@ -2503,25 +2546,33 @@ Passing `'all' clears both the KPI filter and any active repository filter."
   (interactive
    (list (intern (completing-read
                   "Filter slice: "
-                  '("all" "attention" "ci-fail" "ready" "active")
+                  '("all" "attention" "ci-fail" "ready" "active" "todo")
                   nil t))))
   (when-let* ((buf (or (and (derived-mode-p 'forge-control-plane-mode)
                             (current-buffer))
                        (get-buffer forge-cp-buffer-name))))
     (with-current-buffer buf
-      (when (or (null slice) (eq slice 'all))
-        (setq forge-cp-ui--repo-filter nil))
-      (setq forge-cp-ui--active-filter
-            (if (or (null slice)
-                    (eq slice 'all)
-                    (eq forge-cp-ui--active-filter slice))
-                nil
-              slice))
-      (forge-cp-ui-render forge-cp-ui--tickets
-                          forge-cp-ui--meta
-                          forge-cp-ui--cached-worktrees)
-      (message "forge-cp: filter → %s"
-               (or forge-cp-ui--active-filter "all")))))
+      (let ((prev-filter forge-cp-ui--active-filter))
+        (when (or (null slice) (eq slice 'all))
+          (setq forge-cp-ui--repo-filter nil))
+        (setq forge-cp-ui--active-filter
+              (if (or (null slice)
+                      (eq slice 'all)
+                      (eq forge-cp-ui--active-filter slice))
+                  nil
+                slice))
+        (if (and (eq buf (get-buffer forge-cp-buffer-name))
+                 (functionp forge-cp-ui-rebuild-fn)
+                 (or (eq prev-filter 'todo)
+                     (eq forge-cp-ui--active-filter 'todo)))
+            (funcall forge-cp-ui-rebuild-fn
+                     (or forge-cp-ui--include-todo
+                         (eq forge-cp-ui--active-filter 'todo)))
+          (forge-cp-ui-render forge-cp-ui--tickets
+                              forge-cp-ui--meta
+                              forge-cp-ui--cached-worktrees))
+        (message "forge-cp: filter → %s"
+                 (or forge-cp-ui--active-filter "all"))))))
 
 (defun forge-cp-ui-toggle-repo-filter (repo)
   "Toggle repository filter for REPO and re-render."
@@ -2599,18 +2650,27 @@ Passing `'all' clears both the KPI filter and any active repository filter."
                     ("attention (waiting agents, CI fail, conflicts, comments)" . attention)
                     ("ci-fail (failing GitHub checks)" . ci-fail)
                     ("ready (open, clean, approved/mergeable)" . ready)
-                    ("active (checked-out local worktrees)" . active)))
+                    ("active (checked-out local worktrees)" . active)
+                    ("todo (Backlog / Todo issues to review)" . todo)))
          (picked (completing-read
                   (format "Filter board [current: %s]: "
                           (or forge-cp-ui--active-filter "all"))
                   (mapcar #'car choices) nil t))
-         (slice (cdr (assoc picked choices))))
+         (slice (cdr (assoc picked choices)))
+         (prev-filter forge-cp-ui--active-filter))
     (when (eq slice 'all)
       (setq forge-cp-ui--repo-filter nil))
     (setq forge-cp-ui--active-filter (unless (eq slice 'all) slice))
-    (forge-cp-ui-render forge-cp-ui--tickets
-                        forge-cp-ui--meta
-                        forge-cp-ui--cached-worktrees)
+    (if (and (eq (current-buffer) (get-buffer forge-cp-buffer-name))
+             (functionp forge-cp-ui-rebuild-fn)
+             (or (eq prev-filter 'todo)
+                 (eq forge-cp-ui--active-filter 'todo)))
+        (funcall forge-cp-ui-rebuild-fn
+                 (or forge-cp-ui--include-todo
+                     (eq forge-cp-ui--active-filter 'todo)))
+      (forge-cp-ui-render forge-cp-ui--tickets
+                          forge-cp-ui--meta
+                          forge-cp-ui--cached-worktrees))
     (message "forge-cp: filter → %s"
              (or forge-cp-ui--active-filter "all"))))
 
@@ -2773,6 +2833,13 @@ With prefix arg FORCE-PICKER (`C-u A'), always open the cross-repo picker."
   (if (functionp forge-cp-ui-agy-pick-fn)
       (funcall forge-cp-ui-agy-pick-fn)
     (user-error "Antigravity dispatch module not loaded")))
+
+(defun forge-cp-ui-capture-issue ()
+  "Capture a new GitHub issue to Project v2 Backlog/Todo without dispatching."
+  (interactive)
+  (if (functionp forge-cp-ui-capture-fn)
+      (funcall forge-cp-ui-capture-fn)
+    (user-error "Capture module not loaded")))
 
 (defun forge-cp-ui-ret ()
   "Context-aware RET: KPI/Repo pill, file diff, commit, check, CR Magit, or fold."
@@ -2938,6 +3005,7 @@ Opens in `compilation-mode' rooted at the CR's local worktree when available."
                (when (and wt-path (file-directory-p wt-path))
                  (setq default-directory (file-name-as-directory wt-path)))
                (compilation-mode)
+               (setq-local forge-cp-ci-repo repo)
                (goto-char (point-min)))
              (let ((win (forge-cp--display-in-right-pane buf)))
                (set-window-parameter win 'magit-dedicated nil)))))))))
@@ -3488,6 +3556,7 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     ("v" "Visit changed file in worktree"         forge-cp-ui-visit-file)
     ("w" "Create new Story worktree"              forge-cp-ui-new-worktree)]
    ["Board & Issue Triage"
+    ("n" "Capture new GitHub issue (Backlog)"     forge-cp-ui-capture-issue)
     ("s" "Set Story Project v2 status"            forge-cp-ui-set-status)
     ("P" "Add existing issue to Project v2"       forge-cp-ui-add-issue-to-project)
     ("e" "Edit Story issue body"                  forge-cp-ui-edit-issue-body)
@@ -3532,6 +3601,7 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
     (define-key map (kbd "a")         #'forge-cp-ui-toggle-agent)
     (define-key map (kbd "A")         #'forge-cp-ui-send-to-antigravity)
     (define-key map (kbd "c")         #'forge-cp-ui-pick-issue-for-antigravity)
+    (define-key map (kbd "n")         #'forge-cp-ui-capture-issue)
     (define-key map (kbd "l")         #'forge-cp-ui-view-ci-logs)
     (define-key map (kbd "!")         #'forge-cp-ui-next-attention)
     (define-key map (kbd "/")         #'forge-cp-ui-filter)
@@ -3577,6 +3647,7 @@ Otherwise hides any open right pane and buries `*forge-control-plane*'."
       (kbd "a")         #'forge-cp-ui-toggle-agent
       (kbd "A")         #'forge-cp-ui-send-to-antigravity
       (kbd "c")         #'forge-cp-ui-pick-issue-for-antigravity
+      (kbd "n")         #'forge-cp-ui-capture-issue
       (kbd "l")         #'forge-cp-ui-view-ci-logs
       (kbd "!")         #'forge-cp-ui-next-attention
       (kbd "/")         #'forge-cp-ui-filter

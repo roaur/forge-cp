@@ -20,6 +20,7 @@
 (require 'forge-cp-ui)
 (require 'forge-cp-inspect)
 (require 'forge-cp-agy)
+(require 'forge-cp-capture)
 
 ;;;; External Declarations
 
@@ -112,17 +113,22 @@ Skips IDs already recorded in `forge-cp--backfill-attempted'."
                             (plist-get forge-cp--cache :backfill-metadata)
                             (plist-get forge-cp--cache :issue-metadata)
                             nil))
+               (board-tickets (plist-get forge-cp--cache :board-tickets))
+               (todo-count (cl-count-if #'forge-cp-ticket-todo-p board-tickets))
+               (include-todo-effective (or forge-cp-ui--include-todo
+                                           (eq forge-cp-ui--active-filter 'todo)))
                (tickets (forge-cp-build-tickets
-                         (plist-get forge-cp--cache :board-tickets)
+                         board-tickets
                          (plist-get forge-cp--cache :prs)
                          (plist-get forge-cp--cache :worktrees)
-                         forge-cp-ui--include-todo
+                         include-todo-effective
                          extra-meta))
                (meta (list :project-id (plist-get forge-cp--cache :project-id)
                            :project-title (plist-get forge-cp--cache :project-title)
                            :project-url (plist-get forge-cp--cache :project-url)
                            :status-field-id (plist-get forge-cp--cache :status-field-id)
                            :status-options (plist-get forge-cp--cache :status-options)
+                           :todo-count todo-count
                            :last-sync (plist-get forge-cp--cache :last-sync)
                            :syncing syncing-p
                            :notice (plist-get forge-cp--cache :notice)
@@ -148,6 +154,13 @@ Skips IDs already recorded in `forge-cp--backfill-attempted'."
         :project-url (plist-get forge-cp--cache :project-url)
         :status-field-id (plist-get forge-cp--cache :status-field-id)
         :status-options (plist-get forge-cp--cache :status-options)))
+
+(defun forge-cp--store-project-meta (meta)
+  "Persist fetched Project v2 META plist into `forge-cp--cache'."
+  (dolist (key '(:project-id :project-title :project-url
+                             :status-field-id :status-options))
+    (when (plist-member meta key)
+      (setq forge-cp--cache (plist-put forge-cp--cache key (plist-get meta key))))))
 
 (defun forge-cp--set-notice (notice)
   "Set non-fatal header NOTICE in cache and re-render `*forge-control-plane*'."
@@ -395,6 +408,7 @@ Never starts overlapping refresh cycles."
       forge-cp-ui-rebuild-fn #'forge-cp--rebuild-from-cache
       forge-cp-ui-add-worktree-fn #'forge-cp--optimistically-add-worktree
       forge-cp-ui-project-meta-fn #'forge-cp--project-meta
+      forge-cp-ui-store-project-meta-fn #'forge-cp--store-project-meta
       forge-cp-ui-set-notice-fn #'forge-cp--set-notice
       forge-cp-ui-update-ticket-fn #'forge-cp--optimistically-update-ticket)
 
@@ -409,6 +423,7 @@ Never starts overlapping refresh cycles."
                    "forge-cp-ui"
                    "forge-cp-inspect"
                    "forge-cp-agy"
+                   "forge-cp-capture"
                    "forge-cp")))
     (dolist (mod modules)
       (load mod nil t))

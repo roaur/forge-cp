@@ -797,6 +797,9 @@ attaches interactive checklist text properties to non-fenced task items."
 (defvar-local forge-cp-compose--return-buffer nil
   "Buffer to restore in the right pane after compose finishes or cancels.")
 
+(defvar-local forge-cp-compose--return-wconf nil
+  "Saved window configuration to restore after global compose finishes or cancels.")
+
 (defvar forge-cp-compose-minor-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'forge-cp-compose-submit)
@@ -809,15 +812,21 @@ attaches interactive checklist text properties to non-fenced task items."
   :lighter " Forge-Compose"
   :keymap forge-cp-compose-minor-mode-map)
 
-(defun forge-cp-compose--restore-window (ret-buf)
-  "Kill compose buffer and restore RET-BUF if live."
+(defun forge-cp-compose--restore-window (ret-buf &optional ret-wconf)
+  "Kill compose buffer and restore RET-WCONF or RET-BUF if live."
   (let ((compose-buf (current-buffer))
         (win (selected-window)))
-    (when (and (window-live-p win)
-               (buffer-live-p ret-buf))
-      (set-window-buffer win ret-buf))
-    (when (buffer-live-p compose-buf)
-      (kill-buffer compose-buf))))
+    (cond
+     ((window-configuration-p ret-wconf)
+      (when (buffer-live-p compose-buf)
+        (kill-buffer compose-buf))
+      (ignore-errors (set-window-configuration ret-wconf)))
+     (t
+      (when (and (window-live-p win)
+                 (buffer-live-p ret-buf))
+        (set-window-buffer win ret-buf))
+      (when (buffer-live-p compose-buf)
+        (kill-buffer compose-buf))))))
 
 (defun forge-cp-compose-submit ()
   "Submit the current Markdown compose buffer to GitHub."
@@ -825,25 +834,34 @@ attaches interactive checklist text properties to non-fenced task items."
   (let ((body (string-trim (buffer-string)))
         (submit-fn forge-cp-compose--submit-fn)
         (allow-empty forge-cp-compose--allow-empty)
-        (ret-buf forge-cp-compose--return-buffer))
+        (ret-buf forge-cp-compose--return-buffer)
+        (ret-wconf forge-cp-compose--return-wconf))
     (unless (functionp submit-fn)
       (user-error "No submit action associated with this compose buffer"))
     (when (and (not allow-empty) (string-empty-p body))
       (user-error "Comment body cannot be empty (press C-c C-k to cancel)"))
-    (forge-cp-compose--restore-window ret-buf)
+    (forge-cp-compose--restore-window ret-buf ret-wconf)
     (funcall submit-fn body)))
 
 (defun forge-cp-compose-cancel ()
   "Abort the current compose buffer without posting to GitHub."
   (interactive)
-  (let ((ret-buf forge-cp-compose--return-buffer))
-    (forge-cp-compose--restore-window ret-buf)
+  (let ((ret-buf forge-cp-compose--return-buffer)
+        (ret-wconf forge-cp-compose--return-wconf))
+    (forge-cp-compose--restore-window ret-buf ret-wconf)
     (message "Canceled")))
 
-(defun forge-cp-inspect--open-compose (prompt allow-empty-p submit-fn &optional initial-text)
-  "Open `*forge-cp-compose*' in the right split with header PROMPT.
-When INITIAL-TEXT is a string, pre-populates the compose buffer with it."
+(defun forge-cp-inspect--open-compose (prompt allow-empty-p submit-fn
+                                              &optional initial-text display-mode)
+  "Open `*forge-cp-compose*' with header PROMPT.
+When INITIAL-TEXT is a string, pre-populates the compose buffer with it.
+When DISPLAY-MODE is `'global', pops up in a temporary bottom split and
+restores the caller's exact window configuration on submit or cancel without
+touching `*forge-control-plane*' panes or Doom workspaces.  Otherwise opens in
+the control-plane right split."
   (let ((ret-buf (current-buffer))
+        (ret-wconf (when (eq display-mode 'global)
+                     (current-window-configuration)))
         (buf (get-buffer-create forge-cp-compose-buffer-name)))
     (with-current-buffer buf
       (let ((inhibit-read-only t))
@@ -858,10 +876,21 @@ When INITIAL-TEXT is a string, pre-populates the compose buffer with it."
       (setq-local forge-cp-compose--submit-fn submit-fn
                   forge-cp-compose--allow-empty allow-empty-p
                   forge-cp-compose--return-buffer ret-buf
+                  forge-cp-compose--return-wconf ret-wconf
                   header-line-format
                   (format " %s — C-c C-c to post, C-c C-k to cancel" prompt)))
-    (let ((win (forge-cp--display-in-right-pane buf)))
-      (set-window-parameter win 'magit-dedicated nil))))
+    (if (eq display-mode 'global)
+        (let ((win (pop-to-buffer
+                    buf
+                    '((display-buffer-reuse-window
+                       display-buffer-below-selected)
+                      (window-height . 0.35)))))
+          (when (window-live-p win)
+            (set-window-point win (point-min))))
+      (let ((win (forge-cp--display-in-right-pane buf)))
+        (set-window-parameter win 'magit-dedicated nil)
+        (when (window-live-p win)
+          (set-window-point win (point-min)))))))
 
 (defun forge-cp-inspect--after-mutation (ok err success-msg)
   "Handle mutation completion: report status, invalidate caches, and refresh."

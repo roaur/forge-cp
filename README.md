@@ -4,12 +4,99 @@ A Mission Control **Git Control Plane** for Doom Emacs (`*forge-control-plane*`)
 
 ## Features
 
-- **Unified Story / PR / Worktree Board**: Joins GitHub Projects v2 items, open PRs, CI check status, and local git worktrees into a single foldable `magit-section` view.
-- **KPI Filters & Lazy Tier-2 Details**: Filter by `attention`, `ci-fail`, `ready`, or `active`; unfold any CR with `TAB` to lazily inspect changed files and commits.
-- **Right-Pane Inspector (`*forge-cp-inspect*`)**: Inspect issue/PR descriptions, interactive Markdown task checklists (`x`/`RET`), unresolved review threads with diff hunks, in-place issue triage (`s`/`e`/`L`/`X`), and post comments/reviews.
-- **Worktree & Terminal Workflow**: Create managed git worktrees (`w`), jump into Magit (`m`), diff against merge-base (`d`), toggle per-worktree `ghostel` shells (`t`) or coding agents (`a`).
-- **Cross-Repo Issue Picker & Antigravity Desktop Dispatch**: Pick or create GitHub issues across discovered repos (`c`) and dispatch stories to Antigravity Desktop (`A`).
+- **Repo-First Unified Board (`Repo → Issue → Worktrees`)**: Joins GitHub Projects v2 items, open PRs, CI check status, and local git worktrees into a foldable `magit-section` view (toggle between `Repo` and `Story` grouping with `S`, filter by repo with `R`).
+- **KPI Filters & Lazy Tier-2 Details**: Filter by `attention`, `ci-fail`, `ready`, `active`, or `todo` (Backlog) via clickable header pills or `/`; unfold any CR with `TAB` to lazily inspect changed files and commits.
+- **Global Contextual Issue Capture (`SPC g n` / `n`)**: Capture bugs, features, and problems from any Doom buffer (code, active region, `hl-todo` comment, Magit diff hunk, or compilation/CI log) with pre-filled `file:line`, git branch/SHA, and snippet; auto-adds to Project v2 (`Backlog`/`Todo`) without forcing dispatch and optionally annotates `hl-todo` comments (`TODO:` → `TODO(#N):`).
+- **Right-Pane Inspector (`*forge-cp-inspect*`) & Follow-Mode (`I`)**: Inspect issue/PR descriptions, toggle Markdown task checklists (`RET` / `x`), review unresolved PR threads with diff hunks, jump to `file:line`, and post comments/reviews (`c`/`r`/`R`).
+- **In-Place Project v2 Triage**: Transition Story status (`s`), add off-board issues to Project v2 (`P`), edit issue body (`e`) or labels (`L`), and close/reopen issues (`X`).
+- **Worktree & Terminal Workflow**: Create managed git worktrees (`w`), jump into Magit (`m`), diff against merge-base (`d`), view GitHub Actions logs (`l`), or toggle per-worktree `ghostel` shells (`t`) and coding agents (`a`).
+- **Cross-Repo Issue Picker & Antigravity Desktop Dispatch**: Pick or create GitHub issues across discovered repos (`c`) and dispatch stories to Antigravity Desktop (`A`) with automatic `Todo` → `In Progress` transitions.
 - **Dedicated Doom Workspace**: Automatically opens and stays isolated in a dedicated `forge-cp` workspace (`persp-mode`).
+
+---
+
+## Architecture & Operational Diagrams
+
+### Module Dependency Graph
+
+```mermaid
+flowchart LR
+  Core["forge-cp-core.el<br/>(structs, joiner, helpers)"]
+  Git["forge-cp-git.el<br/>(async git & worktree ops)"]
+  GH["forge-cp-github.el<br/>(GraphQL & gh CLI adapter)"]
+  UI["forge-cp-ui.el<br/>(*forge-control-plane*, KPIs, ghostel)"]
+  Inspect["forge-cp-inspect.el<br/>(*forge-cp-inspect*, *forge-cp-compose*)"]
+  Agy["forge-cp-agy.el<br/>(issue picker & Antigravity dispatch)"]
+  Capture["forge-cp-capture.el<br/>(global contextual capture & hl-todo)"]
+  Entry["forge-cp.el<br/>(3-trigger sync & cache)"]
+
+  Core --> Git
+  Core --> GH
+  Git --> UI
+  GH --> UI
+  UI --> Inspect
+  Inspect --> Agy
+  Inspect --> Capture
+  Agy --> Entry
+  Capture --> Entry
+```
+
+### Three-Trigger Sync & Board Assembly
+
+```mermaid
+flowchart TD
+  T1["Focus / Window Change<br/>(debounced)"] --> Orch["forge-cp-refresh"]
+  T2["Visibility Timer<br/>(every 60s when visible)"] --> Orch
+  T3["Manual Refresh<br/>(gr)"] --> Orch
+
+  Orch --> GH["gh api graphql<br/>ControlPlaneSync"]
+  Orch --> Local["git worktree & status scan<br/>across forge-cp-repo-directories"]
+
+  GH --> Join["forge-cp-build-tickets<br/>(Board + PRs + Worktrees)"]
+  Local --> Join
+
+  Join --> Render["*forge-control-plane*<br/>(Repo / Story sections + KPI strip)"]
+  Render -. "TAB on CR" .-> Tier2["Lazy Tier-2 Fetch<br/>(files & commits)"]
+  Render -. "i / I follow-mode" .-> Insp["*forge-cp-inspect*<br/>(body, checklist, threads)"]
+```
+
+### Global Contextual Issue Capture & Backlog Review
+
+```mermaid
+flowchart LR
+  subgraph Sources["Any Doom Buffer (SPC g n / n)"]
+    S1["Code buffer / Region"]
+    S2["hl-todo comment"]
+    S3["Magit / diff hunk"]
+    S4["Compilation / CI log"]
+  end
+
+  Sources --> Extract["forge-cp-capture-extract-context<br/>(file:line, branch@SHA, snippet)"]
+  Extract --> Compose["*forge-cp-compose*<br/>(Markdown + optional labels)"]
+  Compose -- "C-c C-c" --> Create["gh issue create"]
+  Compose -- "C-c C-k" --> Restore["Restore prior buffer & window"]
+
+  Create --> Restore
+  Create --> Meta["Project v2 Metadata<br/>(cached or cold-start fetch)"]
+  Meta --> Add["addProjectV2ItemById +<br/>set Status (Backlog / Todo)"]
+  Create -. "optional / forge-cp-capture-hl-todo" .-> Rewrite["Rewrite comment:<br/>TODO: → TODO(#N):"]
+  Add --> Review["Review in *forge-control-plane*<br/>[todo] KPI slice + Inspector (I)"]
+```
+
+### Agent & Antigravity Dispatch Pipeline
+
+```mermaid
+flowchart LR
+  Pick["Pick Story / Issue<br/>(A, c, or from [todo] slice)"] --> Menu["forge-cp-agy-dispatch-menu<br/>(mode, model, worktree, branch)"]
+  Menu -- "RET / s" --> WT["Create/reuse worktree<br/>(gh-N/slug)"]
+  Menu -- "RET / s" --> Trans["Auto-transition Story<br/>Todo → In Progress"]
+  WT --> Spool["Write *.req.json to<br/>forge-cp-antigravity-queue-dir"]
+  Spool --> Bridge["forge-cp-bridge sidecar<br/>(Antigravity Desktop)"]
+  Bridge --> Hooks["forge-cp-agy-hook.py<br/>([agy:run] / [agy:wait!])"]
+  Hooks --> Board["Live badge update in<br/>*forge-control-plane*"]
+```
+
+---
 
 ## Requirements
 
@@ -35,11 +122,13 @@ Then configure in `$DOOMDIR/config.el`:
 
 ```elisp
 (use-package! forge-cp
-  :commands (forge-control-plane forge-cp-refresh forge-cp-reload)
+  :commands (forge-control-plane forge-cp-refresh forge-cp-reload
+             forge-cp-capture-issue forge-cp-capture-hl-todo)
   :init
   (map! :leader
-        :desc "Git Control Plane"
-        "g p" #'forge-control-plane)
+        (:prefix "g"
+         :desc "Git Control Plane" "p" #'forge-control-plane
+         :desc "Capture GitHub issue" "n" #'forge-cp-capture-issue))
   :config
   (set-popup-rule! "^\\*forge-control-plane\\*$" :ignore t)
   (setq forge-cp-repo-directories '("~/git")
@@ -69,6 +158,43 @@ doom sync -u
 Canonical copies of the Antigravity Desktop lifecycle hook and sidecar bridge live in `contrib/antigravity/`:
 - `forge-cp-agy-hook.py` → `~/.gemini/config/scripts/forge-cp-agy-hook.py` (wired via `hooks.json.example`)
 - `bridge.py` + `sidecar.json.example` → `~/.gemini/config/sidecars/forge-cp-bridge/`
+
+---
+
+## Keybindings
+
+### Global (Doom Leader)
+
+| Key | Command | Description |
+|---|---|---|
+| `SPC g p` | `forge-control-plane` | Open/switch to dedicated `forge-cp` workspace & board |
+| `SPC g n` | `forge-cp-capture-issue` | Contextual issue capture from current buffer (returns in place) |
+| `M-x forge-cp-capture-hl-todo` | `forge-cp-capture-hl-todo` | Capture `hl-todo` comment at point and rewrite `TODO:` → `TODO(#N):` |
+
+### `*forge-control-plane*`
+
+| Key | Action |
+|---|---|
+| `TAB` / `S-TAB` | Fold/unfold section (lazily loads CR files & commits) / cycle global |
+| `RET` | Context action: toggle KPI/Repo pill, diff file, show commit, open Magit/URL |
+| `i` / `I` | Open `*forge-cp-inspect*` in right split / toggle follow-cursor mode |
+| `n` | Capture new GitHub issue to Project v2 (`Backlog`/`Todo`) without dispatching |
+| `c` | Pick or create repo issue and dispatch to Antigravity |
+| `A` | Dispatch Story/Issue at point to Antigravity (`C-u A` forces picker) |
+| `s` / `P` | Set Story Project v2 status / add off-board issue to Project v2 |
+| `e` / `L` / `X` | Edit Story body / edit Story labels / close or reopen Story |
+| `w` / `m` / `d` / `v` | New worktree / Magit status / diff vs merge-base / visit changed file |
+| `t` / `a` | Toggle per-worktree `ghostel` shell / coding agent (`C-u a` restarts) |
+| `l` / `!` / `o` | View GitHub Actions log / jump to next attention item / open in browser |
+| `/` / `R` / `S` / `f` | Filter KPI slice / filter repo / toggle `Repo` vs `Story` grouping / toggle Todo |
+| `gr` / `?` / `q` | Force refresh / Transient help menu / leave `forge-cp` workspace |
+
+### `*forge-cp-inspect*` & `*forge-cp-compose*`
+
+- **Inspector**: `RET` visit `file:line`, `r` reply to thread, `c` comment, `x` toggle resolve/checkbox, `R` submit PR review, `s`/`e`/`L`/`X` triage issue, `A` dispatch to Antigravity, `I` toggle follow-mode, `gr` reload, `q` close.
+- **Compose**: `C-c C-c` submit, `C-c C-k` cancel and restore previous buffer/window.
+
+---
 
 ## Development & Testing
 
