@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.2](https://github.com/roaur/forge-cp/compare/forge-cp-v0.1.1...forge-cp-v0.1.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **cache:** preserve last good board on scope, empty, or no-project responses ([d309be1](https://github.com/roaur/forge-cp/commit/d309be10a962068381b40ff26647ba9301660950))
+* **cache:** preserve last good board on scope, empty, or no-project responses ([306561a](https://github.com/roaur/forge-cp/commit/306561a0e0360e603e16ffd665b5beefd37ffd2d))
+* **github,core:** ignore release-please PRs and Done/CLOSED cross-refs ([aae0c64](https://github.com/roaur/forge-cp/commit/aae0c64b7dad2d28029ecea42fcee7b70f857ae9))
+* **github,core:** ignore release-please PRs and Done/CLOSED cross-refs ([2efeafe](https://github.com/roaur/forge-cp/commit/2efeafe207ef068ec0e68c8100ae80dff0c749c5))
+* **pane,compose,inspect,ui:** stop right-pane quit/compose duplicating the board ([60886e4](https://github.com/roaur/forge-cp/commit/60886e4a5f88f3a604af5e079635d9ae5ef5ea98))
+* **pane,compose:** stop right-pane quit and compose from duplicating the board ([#37](https://github.com/roaur/forge-cp/issues/37)) ([2c46755](https://github.com/roaur/forge-cp/commit/2c46755dfeb7b2710c3bec780bdf83a2c03b3e69))
+* **ui,inspect:** restore [[ and ]] same-level section and heading navigation ([55874c5](https://github.com/roaur/forge-cp/commit/55874c527faae0d62eb999788636b6d0817b3d62))
+* **ui,inspect:** restore [[ and ]] same-level section and heading navigation ([67998ff](https://github.com/roaur/forge-cp/commit/67998ff71973a8f0a8cf649d5e9a44ff52a6a818))
+
+
+### Documentation
+
+* land ticket workflow, agent-target contract & ADR for multi-target dispatch ([63fa357](https://github.com/roaur/forge-cp/commit/63fa357ac39391df6e2c95f868e218b7d1bb95ea))
+* land ticket workflow, agent-target contract & ADR for multi-target dispatch ([9bd7614](https://github.com/roaur/forge-cp/commit/9bd7614a9ba663504a0382b9d42eabde62d8c61d))
+* require agents to move picked-up tickets to "In progress" ([8e50fda](https://github.com/roaur/forge-cp/commit/8e50fda182f72a60f17e48bf1bbe3e3bf36921aa))
+* update AGENTS.md and README.md for agy-state and triage modules ([9d7cec2](https://github.com/roaur/forge-cp/commit/9d7cec2f836823c5377290c21937f873242a057f))
+* update AGENTS.md and README.md for commands module ([a39ee21](https://github.com/roaur/forge-cp/commit/a39ee21eec845e62cfada3ec284c995fbe5e96c8))
+
+
+### Code Refactoring
+
+* **agy-state,triage:** extract forge-cp-agy-state.el and forge-cp-triage.el ([f3f24f3](https://github.com/roaur/forge-cp/commit/f3f24f36d3e3ab76e81e632b44e3971a15ad493e))
+* **commands,ui:** split forge-cp-commands.el from renderer and remove feature callbacks ([2fa2606](https://github.com/roaur/forge-cp/commit/2fa260664276f95ea2638c5d228c179a710a4723))
+* **commands,ui:** split forge-cp-commands.el out of forge-cp-ui.el ([66d181e](https://github.com/roaur/forge-cp/commit/66d181e1855676be9f3aebb6f44ad41573b5c546))
+* extract forge-cp-agy-state.el and forge-cp-triage.el ([0eea455](https://github.com/roaur/forge-cp/commit/0eea45545e334f0b59646d47ada844543d1297fc))
+
 ## [0.1.1](https://github.com/roaur/forge-cp/compare/forge-cp-v0.1.0...forge-cp-v0.1.1) (2026-12-06)
 
 
