@@ -166,6 +166,16 @@ in flight.  The dispatch workflow ([docs/ticket-workflow.md](docs/ticket-workflo
 §4) and the global environment notes (`~/.config/opencode/AGENTS.md`) are the
 authoritative sources; this section is the repo-level summary.
 
+- **Start every ticket in `In progress`**: the first thing an agent does
+  when it picks up a ticket — before creating the worktree or touching code —
+  is move that ticket's Project v2 Status to `In progress`, e.g.
+  `gh project item-edit --project-id PVT_kwHOAIe27s4Buxyh --id <ITEM-ID>
+  --field-id PVTSSF_lAHOAIe27s4Buxyhzhs0oPs --single-select-option-id 47fc9ee4`
+  (or `s` in the board).  Never leave a ticket you are actively working on
+  sitting in `Backlog`/`Ready`; the board must reflect active work.  This is
+  mandatory for every agent (including one working directly from a brief),
+  not just tickets dispatched through `A`/`c`.  The IDs above are for the
+  `Control Plane` project; `47fc9ee4` is its `In progress` option.
 - **Branch**: `gh-<N>/<slug>` (e.g. `gh-42/fix-cache-preserve-last-good-board`).
   Other feature branches (`feat/…`, `fix/…`) follow the same one-ticket rule.
 - **Directory**: `C:\Users\roman\git\worktrees\<repo>\gh-<N>-<slug>`

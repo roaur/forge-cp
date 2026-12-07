@@ -121,5 +121,97 @@
       (when (buffer-live-p agent-buf) (kill-buffer agent-buf))
       (when (file-directory-p tmp-dir) (delete-directory tmp-dir t)))))
 
+(ert-deftest forge-cp-test-pane-quit-closes-right-pane ()
+  "Quitting the reusable right pane leaves a single board window.
+Covers plain `quit-window' (Magit/diff/Dired quit path) and the explicit
+`forge-cp-pane-quit' command (Inspector / minor-mode `q'), plus the
+no-hijack guarantee for buffers also shown in unrelated windows."
+  (let ((cp-buf (get-buffer-create forge-cp-buffer-name))
+        (target-buf (generate-new-buffer " *forge-cp-quit-target*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer cp-buf)
+          ;; Plain `quit-window' must delete the split, not restore the board.
+          (let ((win (forge-cp--display-in-right-pane target-buf)))
+            (should (= 2 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer win) target-buf))
+            ;; Non-Magit right-pane buffers get the quit mode and `q' actually
+            ;; resolves to the forge-cp quit command (not just a dead keymap).
+            (with-current-buffer target-buf
+              (should forge-cp-pane-quit-mode)
+              (should (eq (key-binding (kbd "q")) #'forge-cp-pane-quit)))
+            (select-window win)
+            (quit-window)
+            (should (= 1 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer (selected-window)) cp-buf)))
+          ;; The explicit command closes a freshly re-displayed pane too.
+          (let ((win (forge-cp--display-in-right-pane target-buf)))
+            (select-window win)
+            (forge-cp-pane-quit)
+            (should (= 1 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer (selected-window)) cp-buf)))
+          ;; A shared buffer shown outside the right pane keeps its normal
+          ;; `q' (self-insert here): the mode never hijacks typing elsewhere.
+          (let ((probe (generate-new-buffer " *forge-cp-q-probe*")))
+            (unwind-protect
+                (with-current-buffer probe
+                  (fundamental-mode)
+                  (forge-cp-pane-quit-mode 1)
+                  (forge-cp-pane-quit)
+                  (should (equal (buffer-string) "q")))
+              (when (buffer-live-p probe) (kill-buffer probe)))))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf))
+      (when (buffer-live-p target-buf) (kill-buffer target-buf)))))
+
+(ert-deftest forge-cp-test-pane-hide-rerenders-badges ()
+  "Toggling a shell or agent off hides the pane and refreshes board badges."
+  (let* ((tmp-dir (make-temp-file "forge-cp-pane-hide-" t))
+         (cp-buf (get-buffer-create forge-cp-buffer-name))
+         (shell-buf (generate-new-buffer " *mock-ghostel-shell*"))
+         (agent-buf (generate-new-buffer " *mock-ghostel-agent*"))
+         (rerender-count 0)
+         (forge-cp-pane-rerender-fn (lambda () (cl-incf rerender-count))))
+    (unwind-protect
+        (progn
+          (with-current-buffer shell-buf
+            (setq-local forge-cp-ghostel-role 'shell))
+          (with-current-buffer agent-buf
+            (setq-local forge-cp-ghostel-role 'agent))
+          ;; Shell toggle-off.
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer cp-buf)
+            (let ((rw (split-window-right)))
+              (set-window-parameter rw 'forge-cp-right-pane t)
+              (set-window-buffer rw shell-buf)
+              (cl-letf (((symbol-function 'forge-cp-ui-find-ghostel-buffer)
+                         (lambda (&rest _) shell-buf)))
+                (setq rerender-count 0)
+                (forge-cp-ui--open-or-toggle-ghostel tmp-dir "roaur/app")
+                ;; Hidden flag is set so the rerender actually drops `[term]'.
+                (should (buffer-local-value 'forge-cp-ghostel-hidden shell-buf))
+                (should (= 1 (length (window-list nil 'no-minibuf))))
+                (should (= 1 rerender-count)))))
+          ;; Agent toggle-off.
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer cp-buf)
+            (let ((rw (split-window-right)))
+              (set-window-parameter rw 'forge-cp-right-pane t)
+              (set-window-buffer rw agent-buf)
+              (cl-letf (((symbol-function 'forge-cp-ui-find-ghostel-buffer)
+                         (lambda (&rest _) agent-buf)))
+                (setq rerender-count 0)
+                (forge-cp-ui--open-or-toggle-agent tmp-dir "roaur/app")
+                ;; Hidden flag is set so the rerender drops `[agent:...]'.
+                (should (buffer-local-value 'forge-cp-ghostel-hidden agent-buf))
+                (should (= 1 (length (window-list nil 'no-minibuf))))
+                (should (= 1 rerender-count))))))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf))
+      (when (buffer-live-p shell-buf) (kill-buffer shell-buf))
+      (when (buffer-live-p agent-buf) (kill-buffer agent-buf))
+      (when (file-directory-p tmp-dir) (delete-directory tmp-dir t)))))
+
 (provide 'forge-cp-pane-test)
 ;;; forge-cp-pane-test.el ends here

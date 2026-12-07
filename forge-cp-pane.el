@@ -54,6 +54,13 @@
   "Display label (e.g. \"opencode\", \"hermes\") for an agent `ghostel' buffer.")
 (put 'forge-cp-agent-label 'permanent-local t)
 
+(defvar-local forge-cp-ghostel-hidden nil
+  "Non-nil while a managed `ghostel' buffer's right pane is hidden.
+Toggling a shell/agent off deletes the pane but keeps the buffer/process
+alive so the next toggle reuses it; while hidden the `[term]'/`[agent:...]'
+board badges are suppressed until it is shown again.")
+(put 'forge-cp-ghostel-hidden 'permanent-local t)
+
 (defvar forge-cp-ui--activity-render-timer nil
   "Debounced timer for lightweight UI badge refreshes on agent activity.")
 
@@ -280,6 +287,91 @@ Returns `'waiting', `'running', `'active', or `'idle'."
 
 ;;;; Hidden-Until-Needed Reusable Right Split
 
+(defun forge-cp-pane--magit-buffer-p (buf)
+  "Return non-nil when BUF is a Magit-derived buffer.
+Magit owns its own `q' quit path (`magit-mode-bury-buffer'), so the
+forge-cp quit minor mode must not shadow it."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (or (ignore-errors (derived-mode-p 'magit-mode))
+          (string-prefix-p "magit-" (symbol-name major-mode))))))
+
+;; Declared before `forge-cp-pane--fallback-quit' dynamically binds it;
+;; `define-minor-mode' defines it (buffer-local) further below.
+(defvar forge-cp-pane-quit-mode)
+
+(defun forge-cp-pane--fallback-quit ()
+  "Run the `q' command that would apply without `forge-cp-pane-quit-mode'.
+`forge-cp-pane-quit' is bound buffer-locally on right-pane buffers, so when
+one of those buffers is also shown in an unrelated window we must not
+hijack its normal `q' (e.g. `self-insert-command' in a file buffer).
+Defer to whatever `q' resolves to with the quit minor mode inactive."
+  (let ((forge-cp-pane-quit-mode nil)
+        (last-command-event ?q))
+    (let ((cmd (key-binding (kbd "q"))))
+      (cond
+       ;; The Inspector also binds `q' to us in its major/Evil maps; avoid
+       ;; recursing into ourselves outside the right pane.
+       ((or (null cmd) (eq cmd #'forge-cp-pane-quit))
+        (quit-window))
+       ((commandp cmd)
+        (call-interactively cmd))
+       (t
+        (quit-window))))))
+
+(defun forge-cp-pane-quit ()
+  "Close the forge-cp right-pane window, leaving a single board window.
+Plain `quit-window' cannot be relied on for the reusable right split:
+because the split was created from `*forge-control-plane*', the board is
+the window's previous buffer, so `quit-window' restores the board into the
+right pane (two board windows).  This command deletes the split explicitly,
+buries the pane's buffer (as `quit-window' would), and refocuses the board.
+Outside a forge-cp right pane it defers to `forge-cp-pane--fallback-quit',
+so other windows showing the same buffer keep their normal `q' behaviour."
+  (interactive)
+  (let ((win (selected-window)))
+    (if (and (window-live-p win)
+             (window-parameter win 'forge-cp-right-pane))
+        (let ((pane-buf (window-buffer win)))
+          (when (and (window-live-p win)
+                     (> (length (window-list nil 'no-minibuf)) 1))
+            (delete-window win))
+          (when (buffer-live-p pane-buf)
+            (bury-buffer pane-buf))
+          (let ((board-win (get-buffer-window forge-cp-buffer-name)))
+            (when (window-live-p board-win)
+              (select-window board-win))))
+      (forge-cp-pane--fallback-quit))))
+
+(defvar forge-cp-pane-quit-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "q") #'forge-cp-pane-quit)
+    map)
+  "Keymap for `forge-cp-pane-quit-mode'.")
+
+(define-minor-mode forge-cp-pane-quit-mode
+  "Buffer-local mode binding `q' to close the forge-cp right pane.
+Enabled by `forge-cp--display-in-right-pane' on non-Magit buffers shown in
+the reusable right split, so `q' always closes the split instead of letting
+`quit-window' restore `*forge-control-plane*' into it."
+  :lighter nil
+  :keymap forge-cp-pane-quit-mode-map)
+
+(defun forge-cp-pane--refresh-badges ()
+  "Immediately re-render the board so `[term]'/`[agent:...]' badges update."
+  (when (functionp forge-cp-pane-rerender-fn)
+    (funcall forge-cp-pane-rerender-fn)))
+
+(defun forge-cp-ui--ghostel-badge-buffer (wt-path &optional repo role)
+  "Return the live, non-hidden `ghostel' buffer for WT-PATH/REPO/ROLE.
+Board badges use this instead of `forge-cp-ui-find-ghostel-buffer': hiding a
+shell/agent deletes the pane but keeps the process alive for the next toggle,
+so a hidden buffer must not keep showing `[term]'/`[agent:...]' badges."
+  (let ((buf (forge-cp-ui-find-ghostel-buffer wt-path repo role)))
+    (and buf
+         (not (buffer-local-value 'forge-cp-ghostel-hidden buf))
+         buf)))
+
 (defun forge-cp-ui--register-workspace-buffer (buf)
   "Register BUF with Doom's active `persp-mode' workspace if available."
   (when (and (buffer-live-p buf) (fboundp 'persp-add-buffer))
@@ -311,12 +403,26 @@ Never returns a window currently displaying `*forge-control-plane*'."
   "Display BUFFER in the reusable right split and return that window.
 Configures `quit-restore' and `magit-dedicated' so pressing `q' in Magit
 closes the right split back to full width and refocuses `*forge-control-plane*'
-without killing background `ghostel' buffers."
+without killing background `ghostel' buffers.  The window's previous-buffer
+list is cleared so `quit-window' (and Magit's quit) delete the split rather
+than restoring the board into it; non-Magit buffers additionally get a
+buffer-local `q' bound to `forge-cp-pane-quit'."
   (let ((cp-win (get-buffer-window forge-cp-buffer-name))
         (win (forge-cp-ui--ensure-right-pane)))
     (set-window-buffer win buffer)
+    ;; The split inherits the board as its previous buffer.  Leaving it in
+    ;; `window-prev-buffers' makes `quit-window' restore the board into the
+    ;; right pane (duplicate board windows), so clear it and let the window
+    ;; be deleted on quit instead.
+    (set-window-prev-buffers win nil)
+    (set-window-next-buffers win nil)
     (set-window-parameter win 'quit-restore (list 'window 'window cp-win buffer))
     (set-window-parameter win 'magit-dedicated t)
+    ;; Give non-Magit buffers (diff, CI log, file, Dired, Inspector) an
+    ;; explicit forge-cp `q'.  Magit keeps its own `q' quit path.
+    (unless (forge-cp-pane--magit-buffer-p buffer)
+      (with-current-buffer buffer
+        (forge-cp-pane-quit-mode 1)))
     (forge-cp-ui--register-workspace-buffer buffer)
     (select-window win)
     win))
@@ -331,7 +437,12 @@ When NO-TOGGLE is non-nil, focus the existing terminal instead of hiding it."
     (if (and (not no-toggle)
              existing right-win (eq (window-buffer right-win) existing))
         ;; Toggle off: hide right split while keeping ghostel process alive.
-        (delete-window right-win)
+        (progn
+          (when (buffer-live-p existing)
+            (with-current-buffer existing
+              (setq-local forge-cp-ghostel-hidden t)))
+          (delete-window right-win)
+          (forge-cp-pane--refresh-badges))
       (let ((win (forge-cp-ui--ensure-right-pane))
             (det-name (forge-cp-ui--ghostel-buffer-name wt-path repo 'shell))
             (target-true (forge-cp-ui--truename-dir wt-path)))
@@ -340,7 +451,8 @@ When NO-TOGGLE is non-nil, focus the existing terminal instead of hiding it."
             (progn
               (with-current-buffer existing
                 (setq-local forge-cp-worktree-path-stamp target-true)
-                (setq-local forge-cp-ghostel-role 'shell))
+                (setq-local forge-cp-ghostel-role 'shell)
+                (setq-local forge-cp-ghostel-hidden nil))
               (set-window-buffer win existing)
               (forge-cp-ui--register-workspace-buffer existing)
               (select-window win))
@@ -357,7 +469,8 @@ When NO-TOGGLE is non-nil, focus the existing terminal instead of hiding it."
               (when (buffer-live-p buf)
                 (with-current-buffer buf
                   (setq-local forge-cp-worktree-path-stamp target-true)
-                  (setq-local forge-cp-ghostel-role 'shell))
+                  (setq-local forge-cp-ghostel-role 'shell)
+                  (setq-local forge-cp-ghostel-hidden nil))
                 (forge-cp-ui--register-workspace-buffer buf)))))
         ;; Re-render cached view so `[term]' indicator updates immediately.
         (when (functionp forge-cp-pane-rerender-fn)
@@ -390,7 +503,12 @@ When TICKET is provided and a fresh session starts, invokes ON-START (or
      ((and (not force-new)
            existing right-win (eq (window-buffer right-win) existing))
       ;; Toggle off: hide right split while keeping agent running.
-      (delete-window right-win))
+      (progn
+        (when (buffer-live-p existing)
+          (with-current-buffer existing
+            (setq-local forge-cp-ghostel-hidden t)))
+        (delete-window right-win)
+        (forge-cp-pane--refresh-badges)))
      ((and (not force-new) existing)
       (let ((win (forge-cp-ui--ensure-right-pane))
             (target-true (forge-cp-ui--truename-dir wt-path)))
@@ -398,6 +516,7 @@ When TICKET is provided and a fresh session starts, invokes ON-START (or
         (with-current-buffer existing
           (setq-local forge-cp-worktree-path-stamp target-true)
           (setq-local forge-cp-ghostel-role 'agent)
+          (setq-local forge-cp-ghostel-hidden nil)
           (setq-local forge-cp-agent-state 'idle))
         (set-window-buffer win existing)
         (forge-cp-ui--register-workspace-buffer existing)
@@ -430,6 +549,7 @@ When TICKET is provided and a fresh session starts, invokes ON-START (or
               (with-current-buffer buf
                 (setq-local forge-cp-worktree-path-stamp target-true)
                 (setq-local forge-cp-ghostel-role 'agent)
+                (setq-local forge-cp-ghostel-hidden nil)
                 (setq-local forge-cp-agent-label label)
                 (setq-local forge-cp-agent-state 'idle)
                 (setq-local forge-cp-agent-last-activity (float-time)))

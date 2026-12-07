@@ -93,5 +93,89 @@
       (when-let* ((cb (get-buffer forge-cp-compose-buffer-name)))
         (kill-buffer cb)))))
 
+(ert-deftest forge-cp-test-compose-from-board-closes-pane ()
+  "Right-pane compose opened from the board leaves a single board window.
+Finishing must not restore the board into the right pane (duplicate board)."
+  (let ((cp-buf (get-buffer-create forge-cp-buffer-name)))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer cp-buf)
+          (should (one-window-p t))
+          (forge-cp-compose-open "Capture" t #'ignore "draft")
+          (should (= 2 (length (window-list nil 'no-minibuf))))
+          (let ((cb (get-buffer forge-cp-compose-buffer-name)))
+            (should (buffer-live-p cb))
+            (with-current-buffer cb
+              (forge-cp-compose-submit)))
+          (should-not (buffer-live-p (get-buffer forge-cp-compose-buffer-name)))
+          (should (= 1 (length (window-list nil 'no-minibuf))))
+          (should (eq (window-buffer (selected-window)) cp-buf)))
+      (when-let* ((cb (get-buffer forge-cp-compose-buffer-name)))
+        (kill-buffer cb))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf)))))
+
+(ert-deftest forge-cp-test-compose-from-inspector-restores-inspector ()
+  "Right-pane compose opened from the Inspector restores the Inspector.
+The board must not be duplicated and the Inspector must come back."
+  (let ((cp-buf (get-buffer-create forge-cp-buffer-name))
+        (insp-buf (generate-new-buffer " *forge-cp-inspector*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer cp-buf)
+          ;; Simulate an already-open Inspector in the reusable right pane.
+          (let ((rw (forge-cp--display-in-right-pane insp-buf)))
+            (should (eq (window-buffer rw) insp-buf))
+            ;; Compose is invoked while the Inspector is current.
+            (with-current-buffer insp-buf
+              (forge-cp-compose-open "Comment" t #'ignore "draft"))
+            (let ((cb (get-buffer forge-cp-compose-buffer-name)))
+              (should (buffer-live-p cb))
+              (with-current-buffer cb
+                (forge-cp-compose-submit)))
+            (should (= 2 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer rw) insp-buf))
+            (should-not (eq (window-buffer rw) cp-buf))))
+      (when-let* ((cb (get-buffer forge-cp-compose-buffer-name)))
+        (kill-buffer cb))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf))
+      (when (buffer-live-p insp-buf) (kill-buffer insp-buf)))))
+
+(ert-deftest forge-cp-test-compose-from-board-restores-prior-pane-buffer ()
+  "Compose from the board restores the right pane's prior buffer, not the board.
+The old `ret-buf = (current-buffer)' implementation restored the board into
+the right pane here (duplicate board windows).  After restoration, plain
+`quit-window' must still delete the pane, i.e. `quit-restore' was refreshed."
+  (let ((cp-buf (get-buffer-create forge-cp-buffer-name))
+        (prior-buf (generate-new-buffer " *forge-cp-prior-view*")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer cp-buf)
+          ;; A prior (non-Inspector) view is already open in the right pane.
+          (let ((rw (forge-cp--display-in-right-pane prior-buf)))
+            (should (eq (window-buffer rw) prior-buf))
+            ;; Invoke compose FROM THE BOARD while that view is showing.
+            (select-window (get-buffer-window cp-buf))
+            (switch-to-buffer cp-buf)
+            (forge-cp-compose-open "Capture" t #'ignore "draft")
+            (let ((cb (get-buffer forge-cp-compose-buffer-name)))
+              (should (buffer-live-p cb))
+              (with-current-buffer cb
+                (forge-cp-compose-submit)))
+            (should (= 2 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer rw) prior-buf))
+            (should-not (eq (window-buffer rw) cp-buf))
+            ;; Plain `quit-window' on the restored pane closes it cleanly.
+            (select-window rw)
+            (quit-window)
+            (should (= 1 (length (window-list nil 'no-minibuf))))
+            (should (eq (window-buffer (selected-window)) cp-buf))))
+      (when-let* ((cb (get-buffer forge-cp-compose-buffer-name)))
+        (kill-buffer cb))
+      (when (buffer-live-p cp-buf) (kill-buffer cp-buf))
+      (when (buffer-live-p prior-buf) (kill-buffer prior-buf)))))
+
 (provide 'forge-cp-compose-test)
 ;;; forge-cp-compose-test.el ends here
